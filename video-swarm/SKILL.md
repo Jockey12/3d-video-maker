@@ -23,10 +23,11 @@ Parse the user's request before launching the swarm:
 1. **Target count `N`**: Extract the integer count of videos requested (default to `3` if unspecified).
 2. **Theme / constraints**: Extract any topic focus, series theme, engine preference, or style constraints.
 3. **Initialize directories**: Ensure `./swarm-state/`, `./work/`, and `./output/` exist, and create `./swarm-state/notes.md` with a brief header (`# Swarm Shared Notes`) if missing.
-4. **YouTube RSS channel sync (for deduplication)**:
+4. **YouTube RSS & Local Folder Deduplication Sync**:
    - Check `.agents/skills/video-swarm/youtube_channel.json` (or any `@handle` / `UC...` Channel ID the user included in the prompt).
    - If a channel is configured (or provided in the prompt), run `python3 .agents/skills/video-swarm/scripts/fetch_youtube_rss.py` (adding `--handle <@handle> --save` or `--channel-id <UC...> --save` on first setup) to populate `./swarm-state/youtube_history.json`. (Because this hits `youtube.com`, run that single sync command with network access if needed.)
    - If `youtube_channel.json` is empty and no channel was provided, ask the user once for their YouTube `@handle` or `UC...` Channel ID (or proceed without RSS sync if they prefer to skip).
+   - Remember that YouTube RSS **only** lists publicly published uploads—private, unlisted, and scheduled videos must be caught by scanning local working folders (`./work/*/beat_sheet.json`, `./output/`, `./swarm-state/manifest.json`, and root topic folders).
 
 Name the swarm via `swarm{action:"title", title:"video-swarm (<N> videos)"}` (and add `narrator` / `monitor` only if `swarm_narrator` / `swarm_monitor` appear in your skill list, per `/swarm`).
 
@@ -37,7 +38,7 @@ Name the swarm via `swarm{action:"title", title:"video-swarm (<N> videos)"}` (an
 Before spawning any build workers, spawn a single `@ideator` worker:
 - **Assignment**:
   1. Read `.agents/skills/3d-explainer-video/SKILL.md` and `.agents/skills/3d-explainer-video/references/stage_schemas.md` to follow its ideation, hook, and duration guidelines.
-  2. Check existing topic folders in the workspace root (if any), `./swarm-state/youtube_history.json` (if synced via RSS), and `./swarm-state/manifest.json` (if resuming) to avoid repeating prior topics, metaphors, or hooks.
+  2. **Exhaustive deduplication check**: Inspect ALL local working folders (`*/beat_sheet.json`, `*/script.txt`, `*/index.html` `<title>`, `./work/*/beat_sheet.json`, `./work/*/script.txt`, `./output/*-meta.md`), `./swarm-state/manifest.json`, and `./swarm-state/youtube_history.json` (both published RSS entries and private/scheduled local drafts) so no generated concept overlaps any existing topic, underlying mechanism, metaphor, or hook.
   3. Generate `N` completely distinct, non-overlapping video concepts matching the user's theme/constraints—avoiding formulaic/templated hooks, repeated visual tropes, or predetermined patterns across the batch.
   4. Write `./swarm-state/manifest.json` using this exact schema:
      ```json

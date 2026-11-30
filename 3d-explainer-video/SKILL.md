@@ -7,6 +7,14 @@ description: End-to-end deterministic 3D explainer Shorts workflow (1080x1920, 6
 
 Follow this 4-stage pipeline in order whenever creating or updating a Short. Read [references/visual_spec.md](./references/visual_spec.md) and [references/stage_schemas.md](./references/stage_schemas.md) before generating assets.
 
+## Mandatory Pre-Ideation Deduplication Gate (Before Stage 1)
+Whenever ideating a new video (before choosing a topic or creating `<topic-slug>/`):
+1. **Scan all local working & output folders** (YouTube RSS excludes private, unlisted, and scheduled drafts):
+   - Check every workspace root topic folder (`*/beat_sheet.json`, `*/script.txt`, `*/index.html` `<title>`), `./work/*/beat_sheet.json` and `./work/*/script.txt`, `./swarm-state/manifest.json`, and `./output/` (`*-meta.md` / video titles).
+2. **Sync & inspect the YouTube RSS feed** (if `.agents/skills/video-swarm/scripts/fetch_youtube_rss.py` and `youtube_channel.json` are configured, or `./swarm-state/youtube_history.json` exists):
+   - Run `python3 .agents/skills/video-swarm/scripts/fetch_youtube_rss.py` (with network access if sandboxed, falling back to `./swarm-state/youtube_history.json` if offline) and inspect every published `title`, `url`, and `description`.
+3. **Reject any concept overlap**: Never propose or create a video that shares a core phenomenon, physical mechanism, hook, or metaphor with any published or local working-folder video—even under a different title or slug. Pick a completely fresh, non-overlapping concept before proceeding to Stage 1.
+
 ## Interactive Intake Protocol (Idea → Three.js Scene → Voiceover → YouTube MP4)
 When the user starts from a topic idea and supplies the voiceover separately:
 1. **On Video Idea (Step 1 — Script + Complete Three.js 3D Scene + Procedural SFX):**

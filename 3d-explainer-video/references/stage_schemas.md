@@ -1,0 +1,255 @@
+# Stage Data & Interface Schemas
+
+Strict contracts shared across Stages 1–4. Validate JSON artifacts against these schemas before running downstream stages.
+
+---
+
+## Stage 1: `beat_sheet.json`
+
+### Required Structure
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["topic", "total_duration_sec", "beats"],
+  "properties": {
+    "topic": { "type": "string", "minLength": 1 },
+    "total_duration_sec": {
+      "type": "number",
+      "minimum": 35.0,
+      "maximum": 45.0
+    },
+    "wpm_target": { "type": "number", "default": 155 },
+    "beats": {
+      "type": "array",
+      "minItems": 4,
+      "items": {
+        "type": "object",
+        "required": [
+          "start_sec",
+          "end_sec",
+          "narration",
+          "on_screen_text",
+          "camera",
+          "scene_action",
+          "sfx_cue"
+        ],
+        "properties": {
+          "id": { "type": "integer", "minimum": 0 },
+          "label": { "type": "string" },
+          "start_sec": { "type": "number", "minimum": 0 },
+          "end_sec": { "type": "number", "exclusiveMinimum": 0 },
+          "narration": {
+            "type": "string",
+            "description": "Clean spoken text (8-14 words per sentence, no <> tags) used for word-level captions; beat 0 hook lands inside first 2.5s."
+          },
+          "tts_narration": {
+            "type": "string",
+            "description": "Google AI Studio TTS script line exported to script.txt using ONLY supported inline <> tags: <breath>, <heavy breath>, <exhales>, <pant>, <laugh>, <chuckle>, <giggle>, <snicker>, <cackle>, <gasp>, <cough>, <sneeze>, <throat-clearing>, <snort>, <sob>, <cry>, <whimper>, <groan>, <yawn>, <shout>, <shriek>, <scream>, <moan>, <growl>, <grunt>, <grr>, <hiss>, <tsk>, <short pause>, <long pause>, <whispers>, <whispering>."
+          },
+          "on_screen_text": {
+            "oneOf": [
+              { "type": "string" },
+              {
+                "type": "object",
+                "required": ["caption"],
+                "properties": {
+                  "caption": { "type": "string" },
+                  "hud_badges": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  }
+                }
+              }
+            ]
+          },
+          "camera": {
+            "type": "object",
+            "required": ["shot", "position", "target", "fov", "motion"],
+            "properties": {
+              "shot": { "type": "string" },
+              "position": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "target": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "fov": { "type": "number", "minimum": 20, "maximum": 75 },
+              "motion": { "type": "string" }
+            }
+          },
+          "scene_action": {
+            "type": "object",
+            "required": ["summary", "state_changes"],
+            "properties": {
+              "summary": { "type": "string" },
+              "state_changes": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Physical 3D state change every 2-4 seconds.",
+                "items": {
+                  "type": "object",
+                  "required": ["at_sec", "action"],
+                  "properties": {
+                    "at_sec": { "type": "number" },
+                    "action": { "type": "string" },
+                    "target": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "sfx_cue": {
+            "type": "object",
+            "required": ["cue", "at_sec"],
+            "properties": {
+              "cue": { "type": "string" },
+              "at_sec": { "type": "number" },
+              "gain_db": { "type": "number" }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+### Beat-Sheet Validation Invariants
+1. `beats[0].start_sec === 0`.
+2. For every `i > 0`: `beats[i].start_sec === beats[i - 1].end_sec` (exact continuity).
+3. `beats[beats.length - 1].end_sec === total_duration_sec`.
+4. Hook constraint: `beats[0]` delivers the counterintuitive hook within `0.0–2.5s` (either `beats[0].end_sec <= 2.5`, or the opening sentence of `beats[0].narration` finishes within `2.5s` with an immediate `state_changes` hit inside `0.0–2.5s`).
+5. Sentence pacing: keep narration sentences `8–14` words at `~155 WPM` (~`2.58 words/sec`), totaling `~90–116` words across `35–45s`.
+6. State-change cadence: consecutive timestamps across all `scene_action.state_changes[].at_sec` must differ by `2.0–4.0s` (never static for `> 4s`).
+
+### Example `beat_sheet.json` Snippet
+
+```json
+{
+  "topic": "tcp-vs-udp-packets",
+  "total_duration_sec": 38.0,
+  "wpm_target": 155,
+  "beats": [
+    {
+      "id": 0,
+      "label": "Hook",
+      "start_sec": 0.0,
+      "end_sec": 2.4,
+      "narration": "Every online video call throws away your data on purpose.",
+      "on_screen_text": {
+        "caption": "Every online video call throws away your data on purpose.",
+        "hud_badges": ["MODE: UDP", "PACKET LOSS: INTENTIONAL"]
+      },
+      "camera": {
+        "shot": "Hero macro push-in",
+        "position": [0, 0.4, 12.5],
+        "target": [0, 0.2, 0],
+        "fov": 42,
+        "motion": "Smooth push-in from z=12.5 to z=10.8"
+      },
+      "scene_action": {
+        "summary": "Glowing cyan packets stream across dark node grid; dropped packet shatters cleanly.",
+        "state_changes": [
+          {
+            "at_sec": 0.0,
+            "action": "Ignite GN_NodeGrid lattice and launch steady cyan packet stream",
+            "target": "node_grid"
+          },
+          {
+            "at_sec": 1.8,
+            "action": "Red spike intercepts packet #4; packet dissolves instead of retrying",
+            "target": "packet_04"
+          }
+        ]
+      },
+      "sfx_cue": {
+        "cue": "sub_whoosh_drop",
+        "at_sec": 0.0,
+        "gain_db": -14
+      }
+    }
+  ]
+}
+```
+
+---
+
+## Stage 2: Engine Interfaces
+
+### Three.js Module Contract (`index.html`)
+`capture_threejs.mjs` expects the page to expose:
+
+```ts
+interface ExplainerThreeApp {
+  READY: boolean;                  // true after assets & initial frame render
+  TOTAL_DURATION: number;          // seconds, matches beat_sheet.json total_duration_sec
+  renderAtTime(t: number): void;   // pure deterministic render for t in [0, TOTAL_DURATION]
+  renderSfxWav?(): Promise<string>; // optional OfflineAudioContext 48kHz stereo WAV (base64) synced to BEATS
+  BEATS?: Array<{                  // optional, used by --check to sample keyframe midpoints
+    label?: string;
+    start_sec: number;
+    end_sec: number;
+  }>;
+}
+```
+
+### Blender `bpy` Script Contract (`build_scene.py`)
+- Reads `beat_sheet.json` path (via CLI `-- --beat-sheet beat_sheet.json` or relative path).
+- Configures `scene.render.resolution_x = 1080`, `resolution_y = 1920`, `fps = 60`.
+- Reuses node groups named exactly `GN_NodeGrid`, `GN_PacketStream`, and `GN_GlowWire` (appending from a library `.blend` or constructing them cleanly if absent).
+- Drives animations via `frame / 60.0` drivers or deterministic keyframes derived from `beat_sheet.json`.
+- Saves `bpy.ops.wm.save_as_mainfile(filepath=bpy.path.abspath("//scene_built.blend"))`.
+
+---
+
+## Stage 3: `word_timings.json` (Remotion Input)
+
+Generated automatically by `scripts/sync_voiceover.mjs` (via FFmpeg speech-envelope + syllable alignment or `--whisper-json`). Remotion and `scripts/render_stage3.mjs` read `beat_sheet.json` alongside `word_timings.json`:
+
+```json
+{
+  "total_duration_sec": 38.0,
+  "words": [
+    { "word": "Every", "start_sec": 0.04, "end_sec": 0.28, "beat_id": 0 },
+    { "word": "online", "start_sec": 0.28, "end_sec": 0.58, "beat_id": 0 },
+    { "word": "video", "start_sec": 0.58, "end_sec": 0.88, "beat_id": 0 },
+    { "word": "call", "start_sec": 0.88, "end_sec": 1.12, "beat_id": 0 },
+    { "word": "throws", "start_sec": 1.12, "end_sec": 1.42, "beat_id": 0, "highlight": true }
+  ],
+  "hud_badges": [
+    {
+      "id": "badge_udp",
+      "text": "PROTOCOL • UDP STREAM",
+      "start_sec": 0.0,
+      "end_sec": 2.4,
+      "x": 540,
+      "y": 96,
+      "tone": "cyan"
+    }
+  ]
+}
+```
+
+### Remotion Prop Defaults
+- Caption anchor: `y = 1420` (`px`), horizontally centered (`x = 540`).
+- Active word color: `#38BDF8`; inactive words: `#F8FAFC`.
+- Spring config: `{ damping: 200 }` at `fps = 60`.
+- Top progress bar: `3px` height at `y = 0`, fill `#38BDF8`.
+
+---
+
+## Stage 4: Master Output Specification
+
+| Artifact | Resolution & Rate | Codec / Format | Audio |
+| :--- | :--- | :--- | :--- |
+| `base_3d.mp4` | `1080x1920 @ 60fps` | `H.264`, `yuv420p`, `CRF 18` | Silent (or temp VO) |
+| `remotion_comp.mp4` | `1080x1920 @ 60fps` | `H.264`, `yuv420p`, `CRF 16–18` | Silent or pre-mix |
+| `master_short.mp4` | `1080x1920 @ 60fps` | `H.264`, `yuv420p`, `bt709`, `+faststart` | `AAC 256k`, `48kHz` stereo, **`-14 LUFS`** |

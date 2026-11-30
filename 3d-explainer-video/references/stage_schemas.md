@@ -15,6 +15,31 @@ Strict contracts shared across Stages 1–4. Validate JSON artifacts against the
   "required": ["topic", "total_duration_sec", "beats"],
   "properties": {
     "topic": { "type": "string", "minLength": 1 },
+    "real_world_example": {
+      "type": "string",
+      "description": "Concrete everyday/real-world scenario grounding the educational concept (e.g., pedestrians walking across a steel Warren truss bridge over a canyon river)."
+    },
+    "lighting_mode": {
+      "type": "string",
+      "enum": ["outdoor_daylight", "outdoor_golden_hour", "outdoor_overcast", "studio_dark"],
+      "default": "outdoor_daylight",
+      "description": "Default to outdoor realistic lighting for real-world physical, engineering, architectural, and everyday topics; use studio_dark only for microscopic/subatomic/pure-software scenes."
+    },
+    "engine": {
+      "type": "string",
+      "enum": ["threejs", "blender", "manim", "hybrid"],
+      "default": "threejs"
+    },
+    "layout_archetype": {
+      "type": "string",
+      "enum": ["hero_with_deck", "split_compare", "equation_focus", "full_bleed_3d", "bento_grid"],
+      "default": "hero_with_deck"
+    },
+    "backdrop_preset": {
+      "type": "string",
+      "enum": ["outdoor_sky", "outdoor_golden_hour", "outdoor_overcast", "infinite_grid", "polar_radar", "dot_lattice", "horizon_band", "void_vignette"],
+      "default": "outdoor_sky"
+    },
     "total_duration_sec": {
       "type": "number",
       "minimum": 35.0,
@@ -38,6 +63,15 @@ Strict contracts shared across Stages 1–4. Validate JSON artifacts against the
         "properties": {
           "id": { "type": "integer", "minimum": 0 },
           "label": { "type": "string" },
+          "layout_archetype": {
+            "type": "string",
+            "enum": ["hero_with_deck", "split_compare", "equation_focus", "full_bleed_3d", "bento_grid"]
+          },
+          "caption_slot": {
+            "type": "string",
+            "enum": ["lower_default", "split_seam"],
+            "default": "lower_default"
+          },
           "start_sec": { "type": "number", "minimum": 0 },
           "end_sec": { "type": "number", "exclusiveMinimum": 0 },
           "narration": {
@@ -114,6 +148,29 @@ Strict contracts shared across Stages 1–4. Validate JSON artifacts against the
               "at_sec": { "type": "number" },
               "gain_db": { "type": "number" }
             }
+          },
+          "zone_overlays": {
+            "type": "array",
+            "description": "Stage 3 motion-graphics cards/charts/equations bound to layout_archetype zones and beat-normalized enter_u / trigger_word.",
+            "items": {
+              "type": "object",
+              "required": ["zone", "type"],
+              "properties": {
+                "id": { "type": "string" },
+                "zone": { "type": "string", "enum": ["top_zone", "lower_deck", "lower_stage", "mid_left", "mid_right"] },
+                "type": { "type": "string", "enum": ["thesis_header", "equation", "line_chart", "bar_compare", "metric_card", "truth_table", "split_card"] },
+                "variant": { "type": "string", "enum": ["floating", "compact", "glass"], "description": "Card chrome mode; defaults: floating for thesis_header, compact for equation/metric_card, glass for charts/decks." },
+                "chrome": { "type": "string", "enum": ["floating", "compact", "glass"] },
+                "tone": { "type": "string", "enum": ["cyan", "red", "mint", "amber", "violet", "slate"] },
+                "enter_u": { "type": "number", "minimum": 0, "maximum": 0.95 },
+                "exit_u": { "type": "number", "minimum": 0.05, "maximum": 1 },
+                "trigger_word": { "type": "string" },
+                "highlight_word": { "type": "string" },
+                "highlight_u": { "type": "number", "minimum": 0, "maximum": 1 },
+                "content": { "type": "string" },
+                "props": { "type": "object" }
+              }
+            }
           }
         }
       }
@@ -174,7 +231,32 @@ Strict contracts shared across Stages 1–4. Validate JSON artifacts against the
         "cue": "sub_whoosh_drop",
         "at_sec": 0.0,
         "gain_db": -14
-      }
+      },
+      "layout_archetype": "hero_with_deck",
+      "zone_overlays": [
+        {
+          "id": "ov_udp_header",
+          "zone": "top_zone",
+          "type": "thesis_header",
+          "enter_u": 0.0,
+          "tone": "cyan",
+          "props": { "kicker": "TRANSPORT PROTOCOL", "title": "WHY VIDEO CALLS DROP DATA" }
+        },
+        {
+          "id": "ov_udp_curve",
+          "zone": "lower_deck",
+          "type": "bar_compare",
+          "trigger_word": "purpose",
+          "tone": "cyan",
+          "props": {
+            "title": "LATENCY VS RETRANSMIT",
+            "items": [
+              { "label": "TCP Retry", "value": 180, "max": 200, "display": "180 ms", "tone": "red" },
+              { "label": "UDP Drop", "value": 18, "max": 200, "display": "18 ms", "tone": "mint" }
+            ]
+          }
+        }
+      ]
     }
   ]
 }
@@ -188,7 +270,7 @@ Strict contracts shared across Stages 1–4. Validate JSON artifacts against the
 `capture_threejs.mjs` expects the page to expose:
 
 ```ts
-interface ExplainerThreeApp {
+interface WaitWhyThreeApp {
   READY: boolean;                  // true after assets & initial frame render
   TOTAL_DURATION: number;          // seconds, matches beat_sheet.json total_duration_sec
   renderAtTime(t: number): void;   // pure deterministic render for t in [0, TOTAL_DURATION]
@@ -208,15 +290,36 @@ interface ExplainerThreeApp {
 - Drives animations via `frame / 60.0` drivers or deterministic keyframes derived from `beat_sheet.json`.
 - Saves `bpy.ops.wm.save_as_mainfile(filepath=bpy.path.abspath("//scene_built.blend"))`.
 
----
+### Optional Manim `ThreeDScene` Contract (`scene.py`, Preflight-Gated)
+- Selected only when `manim` (+ `latex` and `dvisvgm` if `MathTex` is used) is verified on `PATH`.
+- Reads `beat_sheet.json` dynamically at render time (never hardcoding `run_time` seconds) and pads each beat to exact cumulative `round(beat.end_sec * 60) / 60` at `1080x1920 @ 60fps` (`manim -r 1080,1920 --fps 60`).
+- Exports `base_3d.mp4` (or `--transparent` RGBA overlay for `"hybrid"` compositing over Three.js).
 
-## Stage 3: `word_timings.json` (Remotion Input)
-
-Generated automatically by `scripts/sync_voiceover.mjs` (via FFmpeg speech-envelope + syllable alignment or `--whisper-json`). Remotion and `scripts/render_stage3.mjs` read `beat_sheet.json` alongside `word_timings.json`:
+### `checks/checks_manifest.json` (Emitted by `capture_threejs.mjs --check`)
+Pairs Stage 2 PNGs (openings, state-change peaks, midpoints, beat exits, and `0.25s` temporal delta pairs) with exact timestamps so `render_stage3.mjs --checks-in checks/ --check` composites and runs the Pixel-Occupancy, Contrast & Motion Linter without needing an MP4:
 
 ```json
 {
   "total_duration_sec": 38.0,
+  "items": [
+    { "index": 0, "time": 0.12, "tag": "beat_0_01_open_hook", "kind": "opening", "file": "beat_0_01_open_hook.png", "beat_id": 0, "layout_archetype": "hero_with_deck" },
+    { "index": 1, "time": 0.45, "tag": "motion_delta_hook_a", "kind": "delta_a", "delta_pair_id": "hook", "file": "motion_delta_hook_a.png", "beat_id": 0, "layout_archetype": "hero_with_deck" },
+    { "index": 2, "time": 0.70, "tag": "motion_delta_hook_b", "kind": "delta_b", "delta_pair_id": "hook", "file": "motion_delta_hook_b.png", "beat_id": 0, "layout_archetype": "hero_with_deck" }
+  ]
+}
+```
+
+---
+
+## Stage 3: `word_timings.json` (Single-Source Stage 3 Input)
+
+Generated automatically by `scripts/sync_voiceover.mjs` in **both** `--init-only` (`"estimated": true`) and audio-sync (`"estimated": false`) modes. [scripts/render_stage3.mjs](../scripts/render_stage3.mjs) and [resources/remotion/src/WaitWhyOverlay.tsx](../resources/remotion/src/WaitWhyOverlay.tsx) share [resources/stage3_renderer.mjs](../resources/stage3_renderer.mjs) and read `beat_sheet.json` alongside `word_timings.json`:
+
+```json
+{
+  "total_duration_sec": 38.0,
+  "estimated": false,
+  "layout_archetype": "hero_with_deck",
   "words": [
     { "word": "Every", "start_sec": 0.04, "end_sec": 0.28, "beat_id": 0 },
     { "word": "online", "start_sec": 0.28, "end_sec": 0.58, "beat_id": 0 },
@@ -234,15 +337,28 @@ Generated automatically by `scripts/sync_voiceover.mjs` (via FFmpeg speech-envel
       "y": 96,
       "tone": "cyan"
     }
+  ],
+  "zone_overlays": [
+    {
+      "id": "ov_udp_curve",
+      "beat_id": 0,
+      "layout_archetype": "hero_with_deck",
+      "zone": "lower_deck",
+      "type": "bar_compare",
+      "tone": "cyan",
+      "start_sec": 1.42,
+      "end_sec": 2.35,
+      "props": { "title": "LATENCY VS RETRANSMIT", "items": [] }
+    }
   ]
 }
 ```
 
-### Remotion Prop Defaults
-- Caption anchor: `y = 1420` (`px`), horizontally centered (`x = 540`).
-- Active word color: `#38BDF8`; inactive words: `#F8FAFC`.
-- Spring config: `{ damping: 200 }` at `fps = 60`.
-- Top progress bar: `3px` height at `y = 0`, fill `#38BDF8`.
+### Stage 3 Defaults
+- Caption anchor: `y = 1420` (`px`) default (`y = 960` when `caption_slot: "split_seam"`), horizontally centered (`x = 540`), 3–5 words per phrase.
+- Active word color: `#38BDF8`; spoken words: `#F8FAFC`.
+- Spring config: critically damped `{ damping: 200 }` at `fps = 60`.
+- Top progress bar: `4px` height at `y = 0`, fill `#38BDF8` → `#7DD3FC`.
 
 ---
 

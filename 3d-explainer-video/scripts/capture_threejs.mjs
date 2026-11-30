@@ -18,7 +18,14 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
-import { MIME_TYPES, loadPlaywright, mountVirtualRoute, resolveBin, resolveLocalAsset } from "./_lib.mjs";
+import {
+  MIME_TYPES,
+  findNearestNodePackage,
+  loadPlaywright,
+  mountVirtualRoute,
+  resolveBin,
+  resolveMountedAsset
+} from "./_lib.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -132,10 +139,10 @@ function parseArgs(argv) {
   return opts;
 }
 
-function startStaticServer(rootDir) {
+function startStaticServer(rootDir, extraMounts = {}) {
   const server = http.createServer((req, res) => {
     const cleanUrl = decodeURIComponent((req.url || "/").split("?")[0]);
-    const filePath = resolveLocalAsset(rootDir, cleanUrl);
+    const filePath = resolveMountedAsset(rootDir, cleanUrl, extraMounts);
     if (!filePath) {
       res.writeHead(404);
       res.end("Not found");
@@ -157,27 +164,141 @@ function buildCheckPlan(meta, opts) {
   if (opts.times) {
     return opts.times.map((t, idx) => ({
       time: Math.max(0, Math.min(dur, t)),
-      tag: `check_${idx}_t${t.toFixed(2)}s`
+      tag: `check_${idx}_t${t.toFixed(2)}s`,
+      beat_id: null,
+      layout_archetype: null
     }));
   }
 
   const beats = Array.isArray(meta.beats) ? meta.beats : [];
   if (beats.length > 0) {
-    const midpoints = beats.map((b, idx) => {
+    const safeLabel = (b, idx) =>
+      String(b.label || `beat_${idx}`)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_|_$/g, "") || "frame";
+
+    if (!opts.allBeats && beats.length > 3) {
+      const pickIdxs = [0, Math.floor(beats.length / 2), beats.length - 1];
+      const out = pickIdxs.map((bi) => {
+        const b = beats[bi];
+        const s = Number(b.start_sec ?? b.start ?? 0);
+        const e = Number(b.end_sec ?? b.end ?? dur);
+        return {
+          time: Math.max(0, Math.min(dur, (s + e) * 0.5)),
+          tag: `beat_${bi}_${safeLabel(b, bi)}`,
+          kind: "midpoint",
+          delta_pair_id: null,
+          beat_id: b.id ?? bi,
+          layout_archetype: b.layout_archetype || null
+        };
+      });
+      const midT = out[1].time;
+      out[1].delta_pair_id = "pair_mid";
+      out[1].kind = "delta_a";
+      out.splice(2, 0, {
+        time: Math.max(0, Math.min(dur, midT + 0.25)),
+        tag: `motion_delta_mid_b`,
+        kind: "delta_b",
+        delta_pair_id: "pair_mid",
+        beat_id: out[1].beat_id,
+        layout_archetype: out[1].layout_archetype
+      });
+      return out;
+    }
+
+    const plan = [];
+    for (let idx = 0; idx < beats.length; idx++) {
+      const b = beats[idx];
       const s = Number(b.start_sec ?? b.start ?? 0);
       const e = Number(b.end_sec ?? b.end ?? dur);
-      const rawLabel = String(b.label || `beat_${idx}`).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
-      return {
-        time: Math.max(0, Math.min(dur, (s + e) * 0.5)),
-        tag: `beat_${idx}_${rawLabel || "frame"}`
-      };
-    });
-    if (opts.allBeats || midpoints.length <= 3) return midpoints;
-    return [
-      midpoints[0],
-      midpoints[Math.floor(midpoints.length / 2)],
-      midpoints[midpoints.length - 1]
-    ];
+      const beatDur = Math.max(0.05, e - s);
+      const lbl = safeLabel(b, idx);
+      const beatId = b.id ?? idx;
+      const arch = b.layout_archetype || null;
+
+      const rawCandidates = [
+        {
+          time: Math.min(e - 0.04, s + Math.min(0.12, beatDur * 0.15)),
+          tag: `beat_${idx}_01_open_${lbl}`,
+          kind: "opening",
+          priority: 2
+        }
+      ];
+
+      const scList = Array.isArray(b.scene_action?.state_changes) ? b.scene_action.state_changes : [];
+      scList.forEach((sc, k) => {
+        const atSec = Number(sc?.at_sec);
+        if (Number.isFinite(atSec)) {
+          rawCandidates.push({
+            time: Math.max(s + 0.04, Math.min(e - 0.04, atSec + 0.15)),
+            tag: `beat_${idx}_02_sc${k}_${lbl}`,
+            kind: "state_peak",
+            priority: 3
+          });
+        }
+      });
+
+      rawCandidates.push({
+        time: (s + e) * 0.5,
+        tag: `beat_${idx}_03_mid_${lbl}`,
+        kind: "midpoint",
+        priority: 4
+      });
+
+      rawCandidates.push({
+        time: Math.max(s + 0.04, e - Math.min(0.12, beatDur * 0.15)),
+        tag: `beat_${idx}_04_exit_${lbl}`,
+        kind: "exit",
+        priority: 1
+      });
+
+      // Deduplicate points closer than 0.09s inside the same beat, keeping highest priority
+      const deduped = [];
+      for (const c of rawCandidates) {
+        const tClamped = Number(Math.max(0, Math.min(dur, c.time)).toFixed(3));
+        const nearIdx = deduped.findIndex((x) => Math.abs(x.time - tClamped) < 0.09);
+        if (nearIdx === -1) {
+          deduped.push({ ...c, time: tClamped, delta_pair_id: null, beat_id: beatId, layout_archetype: arch });
+        } else if (c.priority > deduped[nearIdx].priority) {
+          deduped[nearIdx] = { ...c, time: tClamped, delta_pair_id: null, beat_id: beatId, layout_archetype: arch };
+        }
+      }
+      deduped.sort((a, b2) => a.time - b2.time);
+      plan.push(...deduped);
+    }
+
+    // Add explicit +0.25s temporal motion delta pairs (hook + mid-video)
+    const addDeltaPair = (beatIdx, pairId) => {
+      const b = beats[Math.max(0, Math.min(beats.length - 1, beatIdx))];
+      const s = Number(b.start_sec ?? b.start ?? 0);
+      const e = Number(b.end_sec ?? b.end ?? dur);
+      const baseT = Math.max(0, Math.min(dur - 0.26, s + Math.min(0.45, (e - s) * 0.35)));
+      const nextT = Math.min(dur, baseT + 0.25);
+      plan.push(
+        {
+          time: Number(baseT.toFixed(3)),
+          tag: `motion_delta_${pairId}_a`,
+          kind: "delta_a",
+          delta_pair_id: pairId,
+          beat_id: b.id ?? beatIdx,
+          layout_archetype: b.layout_archetype || null
+        },
+        {
+          time: Number(nextT.toFixed(3)),
+          tag: `motion_delta_${pairId}_b`,
+          kind: "delta_b",
+          delta_pair_id: pairId,
+          beat_id: b.id ?? beatIdx,
+          layout_archetype: b.layout_archetype || null
+        }
+      );
+    };
+    addDeltaPair(0, "hook");
+    if (beats.length >= 2) addDeltaPair(Math.floor(beats.length / 2), "mid");
+
+    plan.sort((a, b2) => a.time - b2.time);
+    return plan;
   }
 
   // Default 3 representative keyframes: hook (<= 1.5s), middle, and late climax
@@ -188,7 +309,9 @@ function buildCheckPlan(meta, opts) {
   ];
   return samples.map((t, idx) => ({
     time: Number(Math.max(0, Math.min(dur, t)).toFixed(3)),
-    tag: `keyframe_${idx}`
+    tag: `keyframe_${idx}`,
+    beat_id: null,
+    layout_archetype: null
   }));
 }
 
@@ -196,6 +319,20 @@ async function main() {
   const opts = parseArgs(process.argv);
   const { chromium } = await loadPlaywright([path.dirname(opts.entry), process.cwd(), __dirname]);
   const ffmpegBin = opts.check || opts.sfxOnly ? null : resolveBin("ffmpeg");
+
+  const skillAssetsDir = path.resolve(__dirname, "..", "assets");
+  fs.mkdirSync(path.join(skillAssetsDir, "cc0_cache"), { recursive: true });
+
+  const extraMounts = {
+    "/__skill_resources__/": path.resolve(__dirname, "..", "resources"),
+    "/__skill_assets__/": skillAssetsDir,
+    "/__skill_vendor__/three/": findNearestNodePackage("three", [
+      opts.root,
+      path.dirname(opts.entry),
+      process.cwd(),
+      __dirname
+    ])
+  };
 
   const relEntry = path.relative(opts.root, opts.entry).split(path.sep).join("/");
   if (relEntry.startsWith("..")) {
@@ -205,7 +342,7 @@ async function main() {
   let server = null;
   let pageUrl = null;
   try {
-    server = await startStaticServer(opts.root);
+    server = await startStaticServer(opts.root, extraMounts);
     const { port } = server.address();
     pageUrl = `http://127.0.0.1:${port}/${relEntry}`;
   } catch {
@@ -237,34 +374,54 @@ async function main() {
       viewport: { width: opts.width, height: opts.height },
       deviceScaleFactor: 1
     });
-    const page = await context.newPage();
-
     const pageErrors = [];
-    page.on("pageerror", (err) => {
-      pageErrors.push(err.message || String(err));
-      console.error("[PageError]", err);
+    const externalRequests = [];
+
+    await context.route(/^https?:\/\/(?!127\.0\.0\.1(?::\d+)?\/|waitwhy\.local\/)/i, async (route) => {
+      const reqUrl = route.request().url();
+      externalRequests.push(reqUrl);
+      console.error(`[ExternalNetworkBlocked] ${reqUrl}`);
+      await route.abort("blockedbyclient");
     });
-    page.on("console", (msg) => {
-      if (msg.type() === "error") console.error("[BrowserError]", msg.text());
-    });
+
+    const createWiredPage = async () => {
+      const p = await context.newPage();
+      p.on("pageerror", (err) => {
+        pageErrors.push(err.message || String(err));
+        console.error("[PageError]", err);
+      });
+      p.on("console", (msg) => {
+        if (msg.type() === "error") console.error("[BrowserError]", msg.text());
+      });
+      p.on("response", (res) => {
+        if (res.status() >= 400 && !res.url().endsWith("/favicon.ico")) {
+          console.error(`[AssetHTTP${res.status()}] ${res.url()}`);
+        }
+      });
+      return p;
+    };
+
+    let page = await createWiredPage();
 
     if (pageUrl) {
       try {
         await page.goto(pageUrl, { waitUntil: "networkidle", timeout: 45000 });
       } catch (err) {
         if (!String(err?.message || err).includes("ERR_ACCESS_DENIED")) throw err;
-        await mountVirtualRoute(page, opts.root);
+        await page.close().catch(() => {});
+        page = await createWiredPage();
+        await mountVirtualRoute(page, opts.root, extraMounts);
         await page.goto(`http://waitwhy.local/${relEntry}`, { waitUntil: "networkidle", timeout: 45000 });
       }
     } else {
-      await mountVirtualRoute(page, opts.root);
+      await mountVirtualRoute(page, opts.root, extraMounts);
       await page.goto(`http://waitwhy.local/${relEntry}`, { waitUntil: "networkidle", timeout: 45000 });
     }
     await page.waitForFunction(
       () =>
         (window.READY === true || window.READY === undefined) &&
         (typeof window.renderAtTime === "function" || typeof window.renderFrame === "function"),
-      { timeout: 30000 }
+      { timeout: 45000 }
     );
 
     const meta = await page.evaluate((fps) => {
@@ -332,11 +489,42 @@ async function main() {
       fs.mkdirSync(opts.checksDir, { recursive: true });
       const plan = buildCheckPlan(meta, opts);
       console.log(`Capturing ${plan.length} check snapshot(s) to ${opts.checksDir}...`);
-      for (const item of plan) {
+      const manifestItems = [];
+      for (let idx = 0; idx < plan.length; idx++) {
+        const item = plan[idx];
         await renderStep(item.time);
-        const pngPath = path.join(opts.checksDir, `${item.tag}.png`);
+        const fileName = `${item.tag}.png`;
+        const pngPath = path.join(opts.checksDir, fileName);
         await page.screenshot({ path: pngPath, type: "png" });
-        console.log(`  t=${item.time.toFixed(2)}s -> ${path.basename(pngPath)}`);
+        manifestItems.push({
+          index: idx,
+          time: Number(item.time.toFixed(3)),
+          tag: item.tag,
+          kind: item.kind || "sample",
+          ...(item.delta_pair_id ? { delta_pair_id: item.delta_pair_id } : {}),
+          file: fileName,
+          beat_id: item.beat_id,
+          layout_archetype: item.layout_archetype
+        });
+        console.log(`  t=${item.time.toFixed(2)}s -> ${fileName}`);
+      }
+      fs.writeFileSync(
+        path.join(opts.checksDir, "checks_manifest.json"),
+        JSON.stringify(
+          {
+            total_duration_sec: Number(meta.totalDuration.toFixed(3)),
+            items: manifestItems
+          },
+          null,
+          2
+        ) + "\n",
+        "utf-8"
+      );
+      if (externalRequests.length > 0) {
+        throw new Error(`Blocked ${externalRequests.length} external network request(s); Stage 2 must run 100% offline.`);
+      }
+      if (pageErrors.length > 0) {
+        throw new Error(`Check snapshots hit ${pageErrors.length} browser pageerror(s); check logs above.`);
       }
       console.log("Visual check snapshots complete.");
     } else {
@@ -395,6 +583,9 @@ async function main() {
       process.stdout.write("\nFinalizing MP4...\n");
       ffmpeg.stdin.end();
       await ffDone;
+      if (externalRequests.length > 0) {
+        throw new Error(`Blocked ${externalRequests.length} external network request(s); Stage 2 must run 100% offline.`);
+      }
       if (pageErrors.length > 0) {
         throw new Error(`Captured with ${pageErrors.length} browser pageerror(s); check logs above.`);
       }

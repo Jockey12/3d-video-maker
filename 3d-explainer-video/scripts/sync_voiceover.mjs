@@ -280,6 +280,76 @@ function loadWhisperWords(whisperPath, beats, totalDuration) {
   return { total_duration_sec: Number(totalDuration.toFixed(3)), words };
 }
 
+function normalizeToken(tok) {
+  return String(tok || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function findWordTriggerSec(words, beatId, targetPhrase) {
+  const cleanTarget = normalizeToken(targetPhrase);
+  if (!cleanTarget) return null;
+  const beatWords = (words || []).filter((w) => (w.beat_id ?? 0) === beatId);
+  for (const w of beatWords) {
+    if (normalizeToken(w.word) === cleanTarget) return Number(w.start_sec);
+  }
+  for (const w of beatWords) {
+    const nw = normalizeToken(w.word);
+    if (nw && (nw.includes(cleanTarget) || cleanTarget.includes(nw))) return Number(w.start_sec);
+  }
+  return null;
+}
+
+function resolveZoneOverlays(beats, words, defaultLayout = "hero_with_deck") {
+  const out = [];
+  for (let i = 0; i < beats.length; i++) {
+    const b = beats[i];
+    const beatId = b.id ?? i;
+    const bStart = Number(b.start_sec);
+    const bEnd = Number(b.end_sec);
+    const bDur = Math.max(0.05, bEnd - bStart);
+    const beatLayout = b.layout_archetype || defaultLayout;
+    const list = Array.isArray(b.zone_overlays) ? b.zone_overlays : [];
+
+    list.forEach((ov, oi) => {
+      const enterU = Math.max(0, Math.min(0.95, Number(ov.enter_u ?? 0.05)));
+      const exitU = Math.max(enterU + 0.05, Math.min(1.0, Number(ov.exit_u ?? 0.98)));
+      const trigSec = ov.trigger_word ? findWordTriggerSec(words, beatId, ov.trigger_word) : null;
+      const startSec = trigSec !== null
+        ? Math.max(bStart, Math.min(bEnd - 0.25, trigSec))
+        : Number((bStart + enterU * bDur).toFixed(3));
+      const endSec = Number(Math.max(startSec + 0.25, Math.min(bEnd, bStart + exitU * bDur)).toFixed(3));
+
+      let highlightSec = null;
+      if (ov.highlight_word) {
+        highlightSec = findWordTriggerSec(words, beatId, ov.highlight_word);
+      }
+      if (highlightSec === null && ov.highlight_u != null) {
+        highlightSec = Number((bStart + Math.max(0, Math.min(1, Number(ov.highlight_u))) * bDur).toFixed(3));
+      }
+
+      const resolvedU = Number(((startSec - bStart) / bDur).toFixed(3));
+      ov.resolved_at_sec = startSec;
+      ov.resolved_u = resolvedU;
+
+      out.push({
+        id: ov.id || `beat_${i}_ov_${oi}`,
+        beat_id: beatId,
+        layout_archetype: beatLayout,
+        zone: ov.zone || "lower_deck",
+        type: ov.type || "metric_card",
+        ...(ov.variant ? { variant: ov.variant } : {}),
+        ...(ov.chrome ? { chrome: ov.chrome } : {}),
+        tone: ov.tone || "cyan",
+        content: ov.content,
+        props: ov.props || {},
+        start_sec: startSec,
+        end_sec: endSec,
+        ...(highlightSec !== null ? { highlight_sec: highlightSec } : {})
+      });
+    });
+  }
+  return out;
+}
+
 function buildHudBadges(beats) {
   const badges = [];
   for (let i = 0; i < beats.length; i++) {
@@ -324,9 +394,15 @@ function remapBeatChildren(beat, oldStart, oldEnd, newStart, newEnd) {
   if (beat.sfx_cue && typeof beat.sfx_cue === "object" && "at_sec" in beat.sfx_cue) {
     beat.sfx_cue = { ...beat.sfx_cue, at_sec: remap(beat.sfx_cue.at_sec) };
   }
+  if (Array.isArray(beat.zone_overlays)) {
+    beat.zone_overlays = beat.zone_overlays.map((ov) => ({
+      ...ov,
+      ...(ov.at_sec != null ? { at_sec: remap(ov.at_sec) } : {})
+    }));
+  }
 }
 
-function writeSegmentsJs(outDir, beats, totalDurationSec, headerComment) {
+function writeSegmentsJs(outDir, beats, totalDurationSec, headerComment, extra = {}) {
   const legacySegments = beats.map((b, i) => ({
     id: b.id ?? i,
     label: b.label || `Beat ${i + 1}`,
@@ -339,9 +415,11 @@ function writeSegmentsJs(outDir, beats, totalDurationSec, headerComment) {
       : stripExpressionTags(b.on_screen_text?.caption || b.narration)
   }));
   const segmentsJsPath = path.join(outDir, "segments.js");
+  const layoutArch = extra.layoutArchetype || "hero_with_deck";
+  const zoneOverlays = extra.zoneOverlays || [];
   fs.writeFileSync(
     segmentsJsPath,
-    `// ${headerComment}\nwindow.BEATS = ${JSON.stringify(beats, null, 2)};\nwindow.SEGMENTS = ${JSON.stringify(legacySegments, null, 2)};\nwindow.TOTAL_DURATION = ${Number(totalDurationSec.toFixed(3))};\nwindow.TOTAL_SECONDS = window.TOTAL_DURATION;\n`,
+    `// ${headerComment}\nwindow.BEATS = ${JSON.stringify(beats, null, 2)};\nwindow.SEGMENTS = ${JSON.stringify(legacySegments, null, 2)};\nwindow.LAYOUT_ARCHETYPE = ${JSON.stringify(layoutArch)};\nwindow.ZONE_OVERLAYS = ${JSON.stringify(zoneOverlays, null, 2)};\nwindow.TOTAL_DURATION = ${Number(totalDurationSec.toFixed(3))};\nwindow.TOTAL_SECONDS = window.TOTAL_DURATION;\n`,
     "utf-8"
   );
   return segmentsJsPath;
@@ -381,11 +459,32 @@ function main() {
 
   if (opts.initOnly) {
     validateBeatContinuity(sheet);
+    const defaultLayout = sheet.layout_archetype || "hero_with_deck";
+    const totalDur = Number(sheet.total_duration_sec);
+    const estWords = buildWordTimingsFromBeats(sheet.beats, totalDur, []);
+    const zoneOverlays = resolveZoneOverlays(sheet.beats, estWords.words, defaultLayout);
     const segmentsJsPath = writeSegmentsJs(
       opts.outDir,
       sheet.beats,
-      Number(sheet.total_duration_sec),
-      "Initialized from estimated beat_sheet.json by sync_voiceover.mjs --init-only"
+      totalDur,
+      "Initialized from estimated beat_sheet.json by sync_voiceover.mjs --init-only",
+      { layoutArchetype: defaultLayout, zoneOverlays }
+    );
+    const wordTimingsPath = path.join(opts.outDir, "word_timings.json");
+    fs.writeFileSync(
+      wordTimingsPath,
+      JSON.stringify(
+        {
+          ...estWords,
+          estimated: true,
+          layout_archetype: defaultLayout,
+          hud_badges: buildHudBadges(sheet.beats),
+          zone_overlays: zoneOverlays
+        },
+        null,
+        2
+      ) + "\n",
+      "utf-8"
     );
     const scriptPath = path.join(opts.outDir, "script.txt");
     const scriptLines = sheet.beats
@@ -393,7 +492,9 @@ function main() {
       .filter(Boolean)
       .join("\n\n");
     fs.writeFileSync(scriptPath, scriptLines + "\n", "utf-8");
-    console.log(`Initialized ${segmentsJsPath} and ${scriptPath} (${sheet.total_duration_sec}s estimated).`);
+    console.log(
+      `Initialized ${segmentsJsPath}, ${wordTimingsPath} (estimated), and ${scriptPath} (${sheet.total_duration_sec}s estimated).`
+    );
     return;
   }
 
@@ -473,6 +574,16 @@ function main() {
     beats: updatedBeats
   };
   const outSheetPath = path.join(opts.outDir, "beat_sheet.json");
+  const defaultLayout = sheet.layout_archetype || "hero_with_deck";
+
+  // Build word_timings.json + resolve zone_overlays
+  const finePauses = detectSilences(ffmpegBin, voOut, -34, 0.09);
+  const baseWords = opts.whisperJson
+    ? loadWhisperWords(opts.whisperJson, updatedBeats, syncedDur)
+    : buildWordTimingsFromBeats(updatedBeats, syncedDur, finePauses);
+  const zoneOverlays = resolveZoneOverlays(updatedBeats, baseWords.words, defaultLayout);
+
+  updatedSheet.beats = updatedBeats;
   fs.writeFileSync(outSheetPath, JSON.stringify(updatedSheet, null, 2) + "\n", "utf-8");
 
   // Write Three.js-compatible segments.js alongside beat_sheet.json
@@ -480,17 +591,16 @@ function main() {
     opts.outDir,
     updatedBeats,
     syncedDur,
-    `Auto-synced to ${path.basename(opts.audioPath)} by sync_voiceover.mjs`
+    `Auto-synced to ${path.basename(opts.audioPath)} by sync_voiceover.mjs`,
+    { layoutArchetype: defaultLayout, zoneOverlays }
   );
 
-  // Build word_timings.json
-  const finePauses = detectSilences(ffmpegBin, voOut, -34, 0.09);
-  const baseWords = opts.whisperJson
-    ? loadWhisperWords(opts.whisperJson, updatedBeats, syncedDur)
-    : buildWordTimingsFromBeats(updatedBeats, syncedDur, finePauses);
   const wordTimings = {
     ...baseWords,
-    hud_badges: buildHudBadges(updatedBeats)
+    estimated: false,
+    layout_archetype: defaultLayout,
+    hud_badges: buildHudBadges(updatedBeats),
+    zone_overlays: zoneOverlays
   };
   const wordTimingsPath = path.join(opts.outDir, "word_timings.json");
   fs.writeFileSync(wordTimingsPath, JSON.stringify(wordTimings, null, 2) + "\n", "utf-8");

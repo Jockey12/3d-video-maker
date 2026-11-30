@@ -1,10 +1,10 @@
-# 3D Explainer Visual & Technical Specification
+# Wait, Why? Visual & Technical Specification
 
-Reference specification for all 4 stages of the 3D explainer Shorts pipeline.
+Reference specification for all 4 stages of the **Wait, Why?** 3D + 3Blue1Brown-style Motion Graphics Shorts pipeline.
 
 ---
 
-## 1. Frame Format & Safe Zones
+## 1. Frame Format, Layout Archetypes & Safe Zones
 
 | Property | Value | Notes |
 | :--- | :--- | :--- |
@@ -13,99 +13,150 @@ Reference specification for all 4 stages of the 3D explainer Shorts pipeline.
 | Color Space | Rec. 709 (`bt709`), sRGB UI | Pixel format `yuv420p` for delivery |
 | Target Length | `35–45 s` | `2100–2700` frames at `60 fps` |
 
-### Vertical Safe-Zone Map (`y = 0` top to `y = 1920` bottom)
+### Vertical Layout Archetypes (`0..1920px`, `x: 64..1016px`)
 
-```text
-y = 0..3px       ── 3px Top Progress Bar (#38BDF8 over subtle slate track)
-y = 40..220px    ── Top Technical HUD Callout Badges (no channel logo pill)
-y = 260..1580px  ── Center Safe Zone (1080 x 1320)
-                    • Primary 3D hero geometry framed cleanly in y: 280..1340px
-                    • Technical HUD callout badges inside x: 64..1016px
-y = 1420px       ── Synchronized Word-Level Captions (anchored vertically at 1420px)
-y = 1580..1920px ── Bottom Exclusion Zone (Shorts title, handle, & action UI)
-```
+Never leave a 35% 3D diorama stranded in an empty `#070A12` void. Every beat must declare a `layout_archetype` (or inherit the Short's top-level `layout_archetype`) so Stage 2 3D framing (`createBeatCameraRig` via `camera.setViewOffset`) and Stage 3 motion graphics (`zone_overlays[]`) fill `y = 48..1340px` without colliding with captions or Shorts UI:
 
-- **Never** place essential 3D focal geometry, axis labels, or callout badges below `y = 1360px` where captions sit, or inside `y > 1580px` where platform chrome covers them.
-- Keep left/right margins at least `64px` (`x: 64..1016px`) for all HUD elements and text.
+| `layout_archetype` | Vertical Zone Partition (`y` in `px`) | 3D Optical `centerY` | Best For |
+| :--- | :--- | :--- | :--- |
+| **`hero_with_deck`** | `top_zone`: `48..240` (`h=192`)<br>`center_3d`: `256..960` (`h=704`)<br>`lower_deck`: `976..1336` (`h=360`) | `608px` | Default 3-tier layout: floating thesis header top, 3D hero mid, live SVG chart or compact metric deck below |
+| **`split_compare`** | `top_zone`: `48..220` (`h=172`)<br>`upper_stage`: `236..772` (`h=536`)<br>`lower_stage`: `796..1336` (`h=540`) | `504px` | Contrast beats (Naive vs Optimal, Before vs After): 3D upper stage + Stage 3 `split_card`/chart lower stage (never use multi-viewport `setScissor` with `EffectComposer`) |
+| **`equation_focus`** | `top_zone` (math stage): `64..540` (`h=476`)<br>`center_3d`: `556..1336` (`h=780`) | `946px` | 3B1B-style equation derivation/highlighting synced with a 3D geometric twin below |
+| **`full_bleed_3d`** | `top_zone` (float): `48..200` (`h=152`)<br>`center_3d`: `160..1340` (`h=1180`) | `750px` | Dramatic `0–2.5s` hooks, close-up camera dives, full-frame manifold folds |
+| **`bento_grid`** | `top_zone`: `48..220` (`h=172`)<br>`mid_left` / `mid_right`: `236..760` (`460x524` cols)<br>`lower_deck`: `784..1336` (`h=552`) | `504px` | Multi-metric breakdowns combining a compact 3D view with truth tables or scaling curves |
+
+- **Top Progress Bar:** `y = 0..4px`, `#38BDF8` → `#7DD3FC` gradient over subtle slate track.
+- **Captions Band:** `y = 1420px` default (`y = 960px` optional `caption_slot: "split_seam"`), dynamically enforcing **`>= 24px` clearance** below active `lower_deck` / `lower_stage` overlays (`y <= 1336px`).
+- **Bottom Exclusion Zone:** `y = 1580..1920px` — **never** place essential 3D geometry, charts, callouts, or captions here (covered by Shorts title/handle/buttons).
 
 ---
 
-## 2. Dark-Mode Color Palette & Materials
+## 2. Educational Real-World Grounding, Realistic Modeling & People Scale
 
+### Real-World Educational Mandate
+- Every Short must teach a clear **educational concept** using **concrete, recognizable real-world examples**—never abstract floating shapes stranded in an empty dark void.
+- Ground physical, mechanical, architectural, biological, and everyday phenomena in tangible places and objects (e.g., pedestrians and an engineer on a steel truss bridge over a river, cyclists leaning into a banked asphalt curve, passengers on a train, a person opening a heavy door, sunlight hitting rooftop solar panels).
+- Blend **realistic PBR environments** (`createGroundStage`, `createInstancedScatter`, CC0 textures/models) with **high-contrast 3B1B math/vector overlays** (`StrokeRibbon`, `VectorArrow`, `AngleArc`, `Overlay2D`, and dark frosted-glass Stage 3 cards) so the educational mechanism is crystal clear against real-world scenery.
+
+### People & Human Scale (`createHumanFigure`)
+- Include people in real-world scenes whenever human scale, everyday interaction, safety, ergonomics, or storytelling makes the concept click (e.g., a person walking across a bridge, an engineer with a hard hat inspecting a beam, a commuter, a cyclist, or spectators).
+- Use `createHumanFigure({ height, pose, walkPhase, clothingColor, pantsColor, hat, safetyVest })` from `three_studio_kit.mjs` (or CC0 human `.glb` models via `loadCC0Model`), and animate `setPose(pose, phase)` deterministically inside `renderAtTime(t)`.
+
+### Palette (Overlaid on Outdoor Sky/Environment or Studio Dark)
 | Role | Hex | Usage |
 | :--- | :--- | :--- |
-| Studio Background | `#070A12` / `#080B12` | Base void; optional radial studio backdrop (`#141D34` center → `#0B101D` → `#05070D` edge) |
-| Primary Accent | `#38BDF8` | Active caption word highlight, progress bar, anti-signal / precision beams, HUD borders |
-| Accent Tint | `#7DD3FC` | Subtle specular glow, secondary badge text |
-| Conflict / Signal | `#FF4D5A` | Incoming noise, error terms, thermal/stress spikes, contrast rim light |
-| Resolution / Valid | `#34D399` | Cancellation equilibrium, verified state, output packets (`#D1FAE5` core) |
-| Warm Metallic / Energy | `#F59E0B` / `#D97706` | Copper coils, electron/packet cores, warning indicators |
-| Structural Slate | `#20293D` / `#1E2536` | Machined housings, PCBs, dark matte enclosures (`roughness: 0.38–0.55`) |
-| Titanium / Trim | `#94A3B8` | Brushed frames, scale ticks, secondary HUD labels (`roughness: 0.22`, `metalness: 0.85`) |
-| Primary Text | `#F8FAFC` | Captions, headline numbers, high-contrast labels |
+| Outdoor Sky / Atmosphere | `outdoor_sky` / `outdoor_golden_hour` | Default daylight/golden-hour sky dome + sun + atmospheric fog for real-world scenes |
+| Studio Dark (Fallback) | `#070A12` / `#080B12` | Only for microscopic, subatomic, or pure-software/abstract scenes |
+| Primary Accent | `#38BDF8` | Active caption word highlight, progress bar, precision beams, primary chart strokes |
+| Accent Tint | `#7DD3FC` | Specular tips, kickers, axis labels |
+| Conflict / Signal | `#FF4D5A` | Incoming noise, shear/stress spikes, error terms, contrast rim light |
+| Resolution / Valid | `#34D399` | Verified state, optimal solutions, rigid equilibrium (`#D1FAE5` core) |
+| Warm Metallic / Energy | `#F59E0B` / `#D97706` | Vector arrows, force loads, warning indicators |
+| Structural Slate | `#20293D` / `#1E2536` | Machined housings, Stage 3 dark frosted-glass cards (`rgba(10,15,28,0.82)` for crisp readability over daylight) |
+| Titanium / Trim | `#94A3B8` | Beveled collars, fasteners, scale ticks (`roughness: 0.22`, `metalness: 0.85`) |
+| Primary Text | `#F8FAFC` | Captions, equations, headline values (backed by dark radial scrims over bright skies) |
+
+### Banned Untextured Primitives & Surface Craft Mandate
+- **NEVER** ship bare untextured `BoxGeometry`, `CylinderGeometry`, `SphereGeometry`, or sharp un-beveled `90°` extrusions as hero props or environments.
+- **Hero Assemblies:** Build multi-part sculpted/machined assemblies using `createBeveledProfileMesh` (chamfers, lathe hub collars, recessed grooves, hex socket fasteners) or verified CC0 `.glb`/`.gltf` models via `loadCC0Model(...)`.
+- **Full PBR Materials:** Every hero surface and ground stage must use `loadPBRMaterial(assetPathOrMaps, { repeat, roughnessScale, normalScale, displacementScale, triplanar })` (with `anisotropy = 8`, `map` in sRGB, `normalMap`/`roughnessMap`/`aoMap` linear, automatic `uv1`/`uv2` via `ensureUv2`, or `triplanar: true` for seamless extrusion faces).
+- **Grounded Real-World Micro-Environments:** When a Short explains physical, mechanical, architectural, biological, or everyday phenomena (e.g., train wheels on gravel/timber track beds, medieval arches on cobblestone, aerodynamic wings over terrain/clouds, tires on asphalt, plants in soil), construct a grounded stage using `createGroundStage(...)` + `createInstancedScatter(...)` with real CC0 PBR textures (`cobblestone`, `grass`, `asphalt`, `wood`, `stone`, `metal`) and seamlessly integrate glowing 3B1B overlays (`StrokeRibbon`, `VectorArrow`, cross-section cutaways, `AngleArc`, `Overlay2D`) onto the physical 3D world.
+
+### Offline CC0 Asset Pipeline (`fetch_cc0_asset.mjs`)
+- Search and cache 100% **CC0 Public Domain** PBR textures, HDRIs, and `.glb`/`.gltf` models from Poly Haven and ambientCG before running Stage 2:
+  ```bash
+  node .agents/skills/wait-why-video/scripts/fetch_cc0_asset.mjs search --type texture --q "cobblestone"
+  node .agents/skills/wait-why-video/scripts/fetch_cc0_asset.mjs fetch --source ambientcg --id PavingStones081 --res 1k
+  ```
+- Cached assets live in `.agents/skills/wait-why-video/assets/cc0_cache/` (atomic lock-safe for parallel `/video-swarm` workers) and are served offline during capture at `/__skill_assets__/cc0_cache/...` (alongside local `<topic-slug>/assets/`).
+- If an offline environment blocks API downloads, pass `"procedural:brushed_metal"`, `"procedural:cobblestone"`, `"procedural:wood"`, `"procedural:grass"`, `"procedural:soil"`, `"procedural:asphalt"`, `"procedural:concrete"`, or `"procedural:fabric"` to `loadPBRMaterial` (backed by `createProceduralPBRMaps`).
 
 ---
 
-## 3. Studio Lighting & Bloom Discipline
+## 3. Realistic Outdoor & Studio Lighting, PMREM IBL & Anti-Aliased Post-Processing
 
-- **3-Point + Colored Rim Rig:**
-  - Soft cool hemisphere fill (`#A5C4FF` sky / `#101624` ground, intensity `~0.85`).
-  - Warm-neutral front-top key light (`#FFF6EA`, directional).
-  - Opposing colored rim lights (`#FF4D5A` left-back, `#38BDF8` right-back) to carve silhouettes off `#070A12`.
-- **Tone Mapping:** `THREE.ACESFilmicToneMapping` (`toneMappingExposure` `1.10–1.22`) in Three.js; `AgX` or `ACES` in Blender.
-- **Bloom Budget:**
-  - Keep selective bloom restrained (`threshold >= 0.85`, `strength <= 0.45`, emissive intensity `0.6–1.4`).
-  - During the Stage 2 visual check, reject blown-out halos that obscure adjacent HUD badges or mesh seams.
+- **Outdoor Realistic Lighting (`createOutdoorEnvironment(renderer, scene, opts)` — Default for Real-World Scenes):**
+  - Renders a physically-inspired atmospheric sky dome (`preset: "daylight" | "golden_hour" | "overcast"`) with sun disc, horizon scattering, subtle drifting clouds, matching `THREE.FogExp2`, and `PMREMGenerator` sky/ground-bounce IBL (or a cached CC0 outdoor `.hdr`/`.exr` via `hdrUrl`).
+  - Uses a warm directional sun (`PCFShadowMap`, `shadowMapSize: 2048`, `shadowBounds: 14`), natural sky-to-earth `HemisphereLight`, and cool sky bounce fill so outdoor scenes look sunlit, grounded, and dimensional rather than dark/neon.
+- **Studio IBL & Shadows (`createStudioEnvironment(renderer, scene, opts)` — For Microscopic / Abstract Scenes):**
+  - Generates `scene.environment` via `PMREMGenerator` from either a cached CC0 `.hdr`/`.exr` (`HDRLoader`/`EXRLoader`) or the calibrated procedural studio light-tent (cool overhead canopy, warm key softbox, opposing cyan & coral rim cards).
+  - Enables `THREE.PCFShadowMap` (`shadowMapSize: 1024`, soft directional key light) and `THREE.ACESFilmicToneMapping` (`toneMappingExposure: 1.15`).
+  - Use `MeshPhysicalMaterial` (`clearcoat`, `transmission`, `ior`, `sheen`) for glass, lenses, varnished timber, lacquered surfaces, and composite blades.
+- **Anti-Aliased Post Pipeline (`createStudioComposer(renderer, scene, camera, opts)`):**
+  - Always uses a `HalfFloatType` `WebGLRenderTarget` with **`samples: 0`** (headless Chromium ANGLE compatibility).
+  - Chains `RenderPass` → `UnrealBloomPass` (`threshold >= 0.85`, `strength <= 0.40`; keep `strength <= 0.18` in outdoor daylight so skies/highlights stay crisp) → `SMAAPass` → `OutputPass` (or `OutputPass` → `ShaderPass(FXAAShader)` when `aa: "fxaa"`).
+- **Backdrops (`createStudioBackdrop(preset, palette)`):**
+  - `outdoor_sky`, `outdoor_golden_hour`, and `outdoor_overcast` render full atmospheric sky domes + clouds + horizon fog.
+  - `dot_lattice` renders soft circular glowing bokeh discs (custom shader, never raw square pixels); `horizon_band`, `void_vignette`, `infinite_grid`, and `polar_radar` remain available for studio/abstract scenes.
 
 ---
 
 ## 4. Stage 2 Engine Standards
 
-### A. Three.js Deterministic Contract
-- Single-file HTML/ES module (or self-contained module imported by `index.html`) exposing:
-  - `window.renderAtTime(t)`: renders the exact scene state for time `t` in seconds (`0 <= t <= window.TOTAL_DURATION`).
-  - `window.TOTAL_DURATION`: total Short duration in seconds matching `beat_sheet.json`.
-  - `window.READY = true`: set only after textures, procedural meshes, fonts, and initial `renderAtTime(0)` complete.
-  - Optional `window.renderSfxWav()`: `async` function using WebAudio `OfflineAudioContext(2, Math.ceil(TOTAL_DURATION * 48000), 48000)` to synthesize a deterministic `48 kHz` stereo `-1.0 dBFS` peak-normalized WAV (returned as base64) synced directly to `window.BEATS` and `state_changes` (avoiding harsh `2–5 kHz` clutter so VO consonants stay clear). Extracted by `capture_threejs.mjs --sfx-out <path>`.
-  - Optional `window.BEATS` (or `window.SEGMENTS`): array of `{ label, start_sec, end_sec }` used by `capture_threejs.mjs --check` to sample representative frames.
-- **Hard Determinism & Dynamic Re-Timing Rules:**
-  - **NEVER** hardcode beat start/end seconds or total duration inside `index.html`; load `<script src="segments.js"></script>` and drive beat windows from `window.BEATS` and `window.TOTAL_DURATION` so `sync_voiceover.mjs` re-times the entire animation automatically once the real voiceover arrives.
-  - **NEVER** call `requestAnimationFrame`, `setInterval`, `setTimeout` for animation, `Date.now()`, `performance.now()`, or `new THREE.Clock()`.
-  - **NEVER** use unseeded `Math.random()`. Use a deterministic PRNG (`mulberry32(seed)`) for starfields, dust, or jitter.
-  - Pre-allocate `BufferGeometry` / `InstancedMesh` buffers once at initialization and update transforms/attributes purely from `t`.
-  - Use clean `smoothstep` transitions so outgoing beat props scale/fade to `0` cleanly without ghosting into the next beat.
+### A. Three.js Deterministic + 3Blue1Brown Toolkit Contract
+Every Stage 2 `index.html` loads `<script src="segments.js"></script>` and imports Three.js + the local zero-CDN toolkit via `capture_threejs.mjs` virtual/HTTP mounts:
 
-### B. Blender (`bpy`) & Geometry Nodes Contract
-- Target `1080x1920`, `60 fps` (`scene.render.fps = 60`, `fps_base = 1.0`).
-- Reuse or link/build these standard Geometry Node groups when Geometry Nodes are requested:
-  - `GN_NodeGrid`: procedural 3D lattice/node matrix parameterized by count, spacing, pulse phase, and active index.
-  - `GN_PacketStream`: instanced energy/data packets traveling deterministically along spline curves driven by normalized phase `[0, 1]`.
-  - `GN_GlowWire`: beveled curve conduit with deterministic traveling emissive mask along spline factor.
-- Drive all procedural parameters strictly from frame expressions (`frame / 60.0`) or explicit F-curve keyframes (linear/bezier). Never rely on unbaked physics sims.
-- Save the generated blend file to `//scene_built.blend` before rendering check frames or final passes.
+```html
+<script type="importmap">
+{
+  "imports": {
+    "three": "/__skill_vendor__/three/build/three.module.js",
+    "three/addons/": "/__skill_vendor__/three/examples/jsm/",
+    "studio-kit": "/__skill_resources__/three_studio_kit.mjs"
+  }
+}
+</script>
+```
 
----
+- **Required Globals & Async Loading Gate:**
+  - Initialize `window.READY = false;` before loading textures/HDRIs/models.
+  - Wait for `THREE.LoadingManager` (plus `await loadPBRMaterial`, `await loadCC0Model`, `await createStudioEnvironment`, and `await composer.ready`), run `window.renderAtTime(0)`, and ONLY THEN set `window.READY = true`.
+  - Expose `window.renderAtTime(t)` (`t` in `[0, window.TOTAL_DURATION]`), `window.TOTAL_DURATION`, and `window.renderSfxWav()` (`48 kHz` stereo `-1.0 dBFS` peak-normalized WAV base64 synced to `window.BEATS` and `state_changes`, keeping `2–5 kHz` clear for VO intelligibility).
+- **3B1B Motion & Camera Primitives (`three_studio_kit.mjs`):**
+  - `ManimEase`, `staggeredProgress`, `underdampedSpring`: smooth quintic eases, staggered cascades, and damped spring impacts.
+  - `StrokeRibbon`: miter-clamped antialiased polyline ribbon with `setProgress(u)`, `setWidthProfile(...)`, `setDash({ count, duty, speed })`, `setTime(t)`, and glowing leading tip flare.
+  - `VectorArrow`: coherent 3D machined shaft + collar + chamfered cone head.
+  - `AngleArc`, `DimensionBrace`, `AreaRibbon`, `CoordPlane2D`, `morphPolylines`, `morphGeometryAttributes`.
+  - `createBeatCameraRig(beats, camera)`: Catmull-Rom / cubic Hermite camera splines with `push`, `pull`, `orbit`, `dolly`, `crane`, `arc`, `drift`, `impact_shake`, subtle breathing, and `setViewOffset` optical `centerY`. Vary shot scales across beats (macro texture close-ups, 3/4 establishing shots, orthogonal proof views—never stay at static `z ~ 8.5` all video).
+  - `Overlay2D`: pure-SVG `leaderCallout()` (tightly anchored on both left/right sides with safe-zone clamping) and soft radial-gradient `spotlight()` + animated dashed reticle.
+- **Hard Determinism Rules:**
+  - **NEVER** hardcode beat start/end seconds or durations inside `index.html`.
+  - **NEVER** make external HTTP/CDN requests during capture (all external URLs are blocked by `capture_threejs.mjs`).
+  - **NEVER** call `requestAnimationFrame`, `setInterval`, `setTimeout`, `Date.now()`, `performance.now()`, `new THREE.Clock()`, or unseeded `Math.random()` (use `mulberry32`).
 
-## 5. Stage 3 Remotion Kinetic Typography & HUD
-
-- **Composition:** `1080 x 1920`, `fps = 60`, `durationInFrames = Math.ceil(total_duration_sec * 60)`.
-- **Base Video:** `<OffthreadVideo>` displaying Stage 2 render at `1:1` frame alignment.
-- **Top Progress Bar:**
-  - Fixed top bar: `height: 3px`, full `1080px` track (`rgba(148, 163, 184, 0.18)`), fill `#38BDF8` with width `${(frame / durationInFrames) * 100}%`.
-- **Word-Level Synchronized Captions:**
-  - Centered at `y = 1420px` (vertical center of caption block at `1420px`, max width `900px`, 1–2 lines visible per phrase window).
-  - Font: bold geometric sans (`Inter`, `SF Pro Display`, or system sans), `700–800` weight, `48–56px`, tight tracking, subtle dark pill or crisp drop shadow for legibility over 3D glow.
-  - **Active Word Highlight:** `#38BDF8` for the currently spoken word; `#F8FAFC` for upcoming/spoken words in the active phrase.
-  - **Spring Physics:** Critically damped Remotion `spring({ frame: frame - wordStartFrame, fps: 60, config: { damping: 200 } })` for micro scale/opacity/translate entrance (zero bouncy overshoot).
-- **Technical HUD Callout Badges:**
-  - Dark frosted pill (`rgba(10, 15, 28, 0.84)`), `1.5px` border (`rgba(148, 163, 184, 0.34)` or `#38BDF8`), monospace/tabular readout (`Menlo, Monaco, Consolas, monospace`, `22–28px` — avoid `"SF Mono"` in Chromium DOM CSS as it can render tofu glyphs under headless sandboxed font matching), animated in/out with `spring({ ..., config: { damping: 200 } })`.
-  - Include concise contextual telemetry (e.g. `BEAT 02 • PHASE INVERT`, `53 PRECISION BITS`, `-180° MIRROR`) aligned cleanly around the `1080x1320` safe zone.
+### B. Optional Preflight-Gated Engines (Blender / Manim)
+- **Blender (`bpy`)**: When Geometry Nodes are requested (`command -v blender`), target `1080x1920 @ 60fps`, reuse `GN_NodeGrid`, `GN_PacketStream`, and `GN_GlowWire`, drive animations via `frame / 60.0` from `beat_sheet.json`, and save `//scene_built.blend`.
+- **Manim (`ThreeDScene`)**: Only choose `"engine": "manim"` or `"hybrid"` if preflight confirms `manim` (+ `latex` and `dvisvgm` for `MathTex`) is installed on PATH. Read `beat_sheet.json` at render time and pace `self.play` / `self.wait` dynamically to exact `beat.end_sec` timestamps at `1080x1920 @ 60fps`.
 
 ---
 
-## 6. Stage 4 Audio & Delivery Mastering
+## 5. Stage 3 Single-Source Motion Graphics & Kinetic Captions
 
-- High-pass voiceover at `80 Hz` to remove sub-rumble.
-- Mix SFX / ambient stems beneath voiceover (`-18 dB` typical SFX bed relative to VO, never masking consonants).
-- Two-pass EBU R128 loudness normalization (`loudnorm=I=-14:TP=-1.5:LRA=11`) to **`-14.0 LUFS`** integrated, `48 kHz` stereo.
-- Master container: `MP4` (`libx264`, `yuv420p`, `60 fps`, `crf 16–18`, `bt709`, `AAC 256k`, `+faststart`) or optional ProRes 422 HQ `.mov` (`pcm_s24le`) for DaVinci Resolve editing.
+Stage 3 uses the single-source renderer [resources/stage3_renderer.mjs](../resources/stage3_renderer.mjs) shared by [scripts/render_stage3.mjs](../scripts/render_stage3.mjs) and [resources/remotion/src/WaitWhyOverlay.tsx](../resources/remotion/src/WaitWhyOverlay.tsx):
+
+- **Chrome Variants (`variant` / `chrome`: `"floating" | "compact" | "glass"`):**
+  - `"floating"` (default for `thesis_header`): borderless typography over subtle radial scrim—eliminates boxy headers.
+  - `"compact"` (default for `equation`, `metric_card`, small `truth_table`): content-hugging card centered in its zone—eliminates empty dead space inside `equation_focus` (`top_zone`) and `metric_card`.
+  - `"glass"` (default for `line_chart`, `bar_compare`, `split_card`): full-width glassmorphic deck with staggered child choreography.
+- **Zone Overlays (`zone_overlays[]`):**
+  - `thesis_header`, `equation` (with spring-glow sheen sweeps on `\hl{id}{expr}`), `line_chart` (smooth cubic Bezier curves, gradient area fills, and live tracer readout badges), `bar_compare` (staggered bar & counter reveals), `metric_card`, `truth_table`, and `split_card`.
+- **Automatic Clutter Suppression & Clearance:**
+  - Automatically suppresses redundant `ww-beat-chip` and legacy `hud_badges` whenever `zone_overlays` frame a beat.
+  - Dynamically enforces `>= 24px` caption clearance below `lower_deck` / `lower_stage` while keeping captions above `y = 1580px`.
+
+---
+
+## 6. Stage 3 Multi-Frame Motion, Occupancy & Contrast Linter (`--check`)
+
+Automatically executed by `capture_threejs.mjs --all-beats --check` + `render_stage3.mjs --check`:
+- **Multi-Frame Keyframe Sampling (`capture_threejs.mjs`):** Captures beat openings (`start_sec + 0.12s`), `state_changes[].at_sec + 0.15s` peaks, midpoints, beat exits (`end_sec - 0.12s`), and `0.25s` temporal delta pairs (`motion_delta_*_a`/`b`).
+- **Per-frame Hard Fails:** dead/blank frame (`lumaStdDev < 2.5`), bloom blowout (`clippedWhite > 18%` or `meanLuma > 135` in `studio_dark` / `meanLuma > 215` in `outdoor_*`), bottom Shorts UI bleed (`y >= 1600` foreground `> 2%` in `studio_dark`), sparse safe-zone (`y: 240..1340` `< 1.8%` on hooks, `< 2.2%` on body), low center-band silhouette contrast (`ctrLumaStdDev < 6.0` or `p95 - p10 < 24`), or Stage 3 card-vs-caption clearance violation (`gap < 24px` or spill past `y = 1336`).
+- **Video-wide Aggregate & Motion Gates:** average center band `>= 3.5%`; average outer bands `>= 2.5%` (`>= 1.5%` for `full_bleed_3d`); non-zero Stage 3 non-caption pixel delta; and non-frozen temporal inter-frame 3D motion (`>= 0.25%` changed pixels across `0.25s` delta pairs).
+
+---
+
+## 7. Stage 4 Audio & Delivery Mastering
+
+- High-pass voiceover at `80 Hz`; mix procedural SFX beneath VO (`-18 dB` typical bed).
+- Two-pass EBU R128 loudness normalization (`loudnorm=I=-14:TP=-1.5:LRA=11`) to **`-14.0 LUFS`**, `48 kHz` stereo.
+- Master container: `MP4` (`libx264`, `yuv420p`, `60 fps`, `crf 16–18`, `bt709`, `AAC 256k`, `+faststart`) or optional ProRes 422 HQ `.mov` (`pcm_s24le`).

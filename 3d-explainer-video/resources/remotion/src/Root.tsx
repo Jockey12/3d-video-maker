@@ -8,6 +8,8 @@ const defaultProps: WaitWhyOverlayProps = {
   totalDurationSec: 40,
   words: [],
   hudBadges: [],
+  zoneOverlays: [],
+  layoutArchetype: "hero_with_deck",
   beats: []
 };
 

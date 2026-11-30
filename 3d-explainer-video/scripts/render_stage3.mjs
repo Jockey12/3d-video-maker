@@ -1,15 +1,13 @@
 #!/usr/bin/env node
 /**
- * render_stage3.mjs — Stage 3 Remotion Kinetic Typography & HUD Compositor.
+ * render_stage3.mjs — Single-Source Stage 3 Motion Graphics & Kinetic Typography Compositor.
  *
- * Uses @remotion/bundler + @remotion/renderer when Remotion is installed, or falls back
- * to a deterministic Playwright transparent-RGBA overlay + FFmpeg compositor matching
- * the exact Stage 3 specification (y = 1420px, #38BDF8 active highlight, critically
- * damped spring damping=200, technical HUD callout badges, and 3px top progress bar).
+ * Uses resources/stage3_renderer.mjs directly (via @remotion/renderer when installed,
+ * or via deterministic Playwright RGBA overlay + FFmpeg compositor by default).
  *
- * Usage:
- *   node render_stage3.mjs --video <base_3d.mp4> --beats <beat_sheet.json> --words <word_timings.json>
- *                         [--out remotion_comp.mp4] [--fps 60] [--crf 16] [--check]
+ * Supports:
+ *   - Full video render:   --video base_3d.mp4 --beats beat_sheet.json --words word_timings.json --out remotion_comp.mp4
+ *   - Fast Pre-VO check:   --checks-in checks/ --beats beat_sheet.json --words word_timings.json --check
  */
 
 import fs from "node:fs";
@@ -18,23 +16,26 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { loadPlaywright, resolveBin } from "./_lib.mjs";
+import { MIME_TYPES, loadPlaywright, resolveBin, resolveMountedAsset } from "./_lib.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REMOTION_TEMPLATE_DIR = path.resolve(__dirname, "..", "resources", "remotion");
+const RESOURCES_DIR = path.resolve(__dirname, "..", "resources");
+const REMOTION_TEMPLATE_DIR = path.join(RESOURCES_DIR, "remotion");
 
 function printHelp() {
-  console.log(`Usage: node render_stage3.mjs --video <path> --beats <beat_sheet.json> --words <word_timings.json> [options]
+  console.log(`Usage: node render_stage3.mjs [--video <path> | --checks-in <dir>] --beats <beat_sheet.json> --words <word_timings.json> [options]
 
 Options:
   --video <path>       Stage 2 base 3D video (1080x1920)
-  --beats <path>       Synced Stage 1 beat_sheet.json
-  --words <path>       Synced word_timings.json from sync_voiceover.mjs
-  --out <path>         Output MP4 path (default: <video_dir>/remotion_comp.mp4)
+  --checks-in <dir>    Stage 2 checks/ directory (for fast pre-VO --check compositing without MP4)
+  --beats <path>       Stage 1 beat_sheet.json
+  --words <path>       word_timings.json from sync_voiceover.mjs
+  --out <path>         Output MP4 path (default: <dir>/remotion_comp.mp4)
   --fps <n>            Frame rate (default: 60)
   --crf <n>            x264 CRF quality (default: 16)
-  --check              Export 3 Stage 3 composited keyframe PNGs into checks/ instead of full MP4
-  --checks-dir <dir>   Output directory for --check PNGs
+  --check              Export Stage 3 composited keyframe PNGs + run Pixel-Occupancy & Contrast Linter
+  --checks-dir <dir>   Output directory for --check PNGs (default: <dir>/checks_stage3)
+  --no-lint            Skip Pixel-Occupancy & Contrast Linter during --check
   --force-fallback     Use Playwright + FFmpeg compositor even if Remotion is installed
   -h, --help           Show help`);
 }
@@ -43,6 +44,7 @@ function parseArgs(argv) {
   const args = argv.slice(2);
   const opts = {
     video: null,
+    checksIn: null,
     beats: null,
     words: null,
     out: null,
@@ -50,6 +52,7 @@ function parseArgs(argv) {
     crf: 16,
     check: false,
     checksDir: null,
+    noLint: false,
     forceFallback: false
   };
   for (let i = 0; i < args.length; i++) {
@@ -58,6 +61,7 @@ function parseArgs(argv) {
       printHelp();
       process.exit(0);
     } else if (a === "--video" && args[i + 1]) opts.video = path.resolve(args[++i]);
+    else if (a === "--checks-in" && args[i + 1]) opts.checksIn = path.resolve(args[++i]);
     else if (a === "--beats" && args[i + 1]) opts.beats = path.resolve(args[++i]);
     else if (a === "--words" && args[i + 1]) opts.words = path.resolve(args[++i]);
     else if (a === "--out" && args[i + 1]) opts.out = path.resolve(args[++i]);
@@ -65,19 +69,23 @@ function parseArgs(argv) {
     else if (a === "--crf" && args[i + 1]) opts.crf = Number(args[++i]);
     else if (a === "--check") opts.check = true;
     else if (a === "--checks-dir" && args[i + 1]) opts.checksDir = path.resolve(args[++i]);
+    else if (a === "--no-lint") opts.noLint = true;
     else if (a === "--force-fallback") opts.forceFallback = true;
     else throw new Error(`Unknown or incomplete argument: ${a}`);
   }
-  if (!opts.video || !opts.beats || !opts.words) {
+  const hasChecksInMode = opts.check && Boolean(opts.checksIn);
+  if ((!opts.video && !hasChecksInMode) || !opts.beats || !opts.words) {
     printHelp();
     process.exit(1);
   }
-  for (const [label, file] of [["--video", opts.video], ["--beats", opts.beats], ["--words", opts.words]]) {
+  if (opts.video && !fs.existsSync(opts.video)) throw new Error(`--video file not found: ${opts.video}`);
+  if (opts.checksIn && !fs.existsSync(opts.checksIn)) throw new Error(`--checks-in dir not found: ${opts.checksIn}`);
+  for (const [label, file] of [["--beats", opts.beats], ["--words", opts.words]]) {
     if (!fs.existsSync(file)) throw new Error(`${label} file not found: ${file}`);
   }
-  const dir = path.dirname(opts.video);
-  opts.out = opts.out || path.join(dir, "remotion_comp.mp4");
-  opts.checksDir = opts.checksDir || path.join(dir, "checks_stage3");
+  const baseDir = opts.video ? path.dirname(opts.video) : path.dirname(opts.beats);
+  opts.out = opts.out || path.join(baseDir, "remotion_comp.mp4");
+  opts.checksDir = opts.checksDir || path.join(baseDir, "checks_stage3");
   return opts;
 }
 
@@ -95,14 +103,390 @@ function findRemotionNodeModules(searchDirs) {
   return null;
 }
 
+function buildOverlayHtml(payload) {
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; width: 1080px; height: 1920px; background: transparent; overflow: hidden; }
+</style>
+<style id="stage3-css"></style>
+</head>
+<body>
+<div id="root"></div>
+<script type="module">
+  import { STAGE3_CSS, mountStage3, updateStage3AtFrame } from "http://waitwhy.local/__skill_resources__/stage3_renderer.mjs";
+  document.getElementById("stage3-css").textContent = STAGE3_CSS;
+  const DATA = ${JSON.stringify(payload)};
+  const handle = mountStage3(document.getElementById("root"), DATA);
+  window.renderOverlayAtFrame = (frame) => updateStage3AtFrame(handle, frame);
+  window.renderOverlayAtFrame(0);
+  window.STAGE3_READY = true;
+</script>
+</body>
+</html>`;
+}
+
+function loadCheckPlanFromDir(checksInDir, beatSheet) {
+  const manifestPath = path.join(checksInDir, "checks_manifest.json");
+  if (fs.existsSync(manifestPath)) {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+    if (Array.isArray(manifest.items) && manifest.items.length > 0) {
+      return manifest.items
+        .map((it) => ({
+          ...it,
+          basePng: path.join(checksInDir, it.file)
+        }))
+        .filter((it) => fs.existsSync(it.basePng));
+    }
+  }
+  const pngs = fs
+    .readdirSync(checksInDir)
+    .filter((f) => f.endsWith(".png") && !f.startsWith("_"))
+    .sort();
+  const beats = beatSheet.beats || [];
+  return pngs.map((file, idx) => {
+    const b = beats[idx] || beats[beats.length - 1];
+    const t = b ? (Number(b.start_sec) + Number(b.end_sec)) * 0.5 : idx * 2.0;
+    return {
+      index: idx,
+      time: Number(t.toFixed(3)),
+      tag: path.basename(file, ".png"),
+      file,
+      beat_id: b?.id ?? idx,
+      layout_archetype: b?.layout_archetype || beatSheet.layout_archetype || "hero_with_deck",
+      basePng: path.join(checksInDir, file)
+    };
+  });
+}
+
+async function measureStage3DomClearance(page) {
+  return await page.evaluate(() => {
+    const cap = document.querySelector(".ww-cap-wrap");
+    const capVisible = cap && cap.style.display !== "none";
+    const capRect = capVisible ? cap.getBoundingClientRect() : null;
+    const cards = Array.from(document.querySelectorAll(".ww-zone-card"));
+    let maxLowerBot = null;
+    for (const c of cards) {
+      const slot = c.parentElement;
+      if (!slot || slot.style.display === "none") continue;
+      const r = c.getBoundingClientRect();
+      if (r.height <= 0) continue;
+      if (r.top >= 650 && (maxLowerBot === null || r.bottom > maxLowerBot)) {
+        maxLowerBot = r.bottom;
+      }
+    }
+    return {
+      capTop: capRect ? Number(capRect.top.toFixed(1)) : null,
+      capBottom: capRect ? Number(capRect.bottom.toFixed(1)) : null,
+      maxLowerBot: maxLowerBot !== null ? Number(maxLowerBot.toFixed(1)) : null
+    };
+  });
+}
+
+async function computeImageMotionDelta(page, pngPathA, pngPathB) {
+  const b64A = fs.readFileSync(pngPathA).toString("base64");
+  const b64B = fs.readFileSync(pngPathB).toString("base64");
+  return await page.evaluate(
+    async ({ urlA, urlB }) => {
+      const loadImg = (src) =>
+        new Promise((res, rej) => {
+          const img = new Image();
+          img.onload = () => res(img);
+          img.onerror = rej;
+          img.src = src;
+        });
+      const [imgA, imgB] = await Promise.all([loadImg(urlA), loadImg(urlB)]);
+      const draw = (img) => {
+        const c = document.createElement("canvas");
+        c.width = 540;
+        c.height = 960;
+        const ctx = c.getContext("2d");
+        ctx.drawImage(img, 0, 0, 540, 960);
+        return ctx.getImageData(0, 0, 540, 960).data;
+      };
+      const dA = draw(imgA);
+      const dB = draw(imgB);
+      let tot = 0;
+      let changed = 0;
+      // Scan active 9:16 region excluding bottom Shorts UI exclusion zone (y >= 1580 -> 790 at half-res)
+      for (let y = 0; y < 790; y += 2) {
+        for (let x = 0; x < 540; x += 2) {
+          const idx = (y * 540 + x) * 4;
+          const diff =
+            Math.abs(dA[idx] - dB[idx]) +
+            Math.abs(dA[idx + 1] - dB[idx + 1]) +
+            Math.abs(dA[idx + 2] - dB[idx + 2]);
+          tot++;
+          if (diff > 18) changed++;
+        }
+      }
+      return changed / Math.max(1, tot);
+    },
+    { urlA: `data:image/png;base64,${b64A}`, urlB: `data:image/png;base64,${b64B}` }
+  );
+}
+
+async function runPixelOccupancyLinter(page, pairs, beatSheet, wordTimings) {
+  const lightingMode = String(beatSheet?.lighting_mode || "").toLowerCase();
+  const backdropPreset = String(beatSheet?.backdrop_preset || "").toLowerCase();
+  const isOutdoor =
+    lightingMode.startsWith("outdoor") ||
+    lightingMode === "daylight" ||
+    lightingMode === "golden_hour" ||
+    lightingMode === "overcast" ||
+    backdropPreset.startsWith("outdoor");
+
+  const lintResults = [];
+  for (const pair of pairs) {
+    const compB64 = fs.readFileSync(pair.compPng).toString("base64");
+    const baseB64 = pair.basePng && fs.existsSync(pair.basePng) ? fs.readFileSync(pair.basePng).toString("base64") : null;
+    const stats = await page.evaluate(
+      async ({ compDataUrl, baseDataUrl }) => {
+        const loadImg = (src) =>
+          new Promise((res, rej) => {
+            const img = new Image();
+            img.onload = () => res(img);
+            img.onerror = rej;
+            img.src = src;
+          });
+        const compImg = await loadImg(compDataUrl);
+        const baseImg = baseDataUrl ? await loadImg(baseDataUrl) : null;
+
+        const c1 = document.createElement("canvas");
+        c1.width = 1080;
+        c1.height = 1920;
+        const ctx1 = c1.getContext("2d");
+        ctx1.drawImage(compImg, 0, 0, 1080, 1920);
+        const d1 = ctx1.getImageData(0, 0, 1080, 1920).data;
+
+        let d0 = null;
+        if (baseImg) {
+          const c0 = document.createElement("canvas");
+          c0.width = 1080;
+          c0.height = 1920;
+          const ctx0 = c0.getContext("2d");
+          ctx0.drawImage(baseImg, 0, 0, 1080, 1920);
+          d0 = ctx0.getImageData(0, 0, 1080, 1920).data;
+        }
+
+        let safeTot = 0, safeFg = 0;
+        let topTot = 0, topFg = 0;
+        let ctrTot = 0, ctrFg = 0, ctrLumaSum = 0, ctrLumaSqSum = 0;
+        const ctrHist = new Uint32Array(256);
+        let lowTot = 0, lowFg = 0;
+        let expTot = 0, clipWhite = 0, lumaSum = 0, lumaSqSum = 0;
+        let botTot = 0, botFg = 0;
+        let s3DeltaTot = 0, s3DeltaCnt = 0;
+
+        for (let y = 0; y < 1920; y += 2) {
+          for (let x = 0; x < 1080; x += 2) {
+            const idx = (y * 1080 + x) * 4;
+            const r = d1[idx], g = d1[idx + 1], b = d1[idx + 2];
+            const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            const maxC = Math.max(r, g, b);
+            const isFg = luma > 38 || maxC > 45;
+
+            if (y < 1580) {
+              expTot++;
+              lumaSum += luma;
+              lumaSqSum += luma * luma;
+              if (r > 250 && g > 250 && b > 250) clipWhite++;
+            }
+            if (x >= 64 && x <= 1016) {
+              if (y >= 240 && y <= 1340) {
+                safeTot++;
+                if (isFg) safeFg++;
+              }
+              if (y >= 40 && y < 480) {
+                topTot++;
+                if (isFg) topFg++;
+              } else if (y >= 480 && y < 1300) {
+                ctrTot++;
+                ctrLumaSum += luma;
+                ctrLumaSqSum += luma * luma;
+                ctrHist[Math.min(255, Math.max(0, Math.round(luma)))]++;
+                if (isFg) ctrFg++;
+              } else if (y >= 1300 && y <= 1560) {
+                lowTot++;
+                if (isFg) lowFg++;
+              }
+            }
+            if (y >= 1600) {
+              botTot++;
+              if (isFg) botFg++;
+            }
+            if (d0 && y > 8 && !(y >= 1356 && y <= 1510)) {
+              s3DeltaTot++;
+              const dr = Math.abs(r - d0[idx]);
+              const dg = Math.abs(g - d0[idx + 1]);
+              const db = Math.abs(b - d0[idx + 2]);
+              if (dr + dg + db > 28) s3DeltaCnt++;
+            }
+          }
+        }
+        const mean = lumaSum / Math.max(1, expTot);
+        const stdDev = Math.sqrt(Math.max(0, lumaSqSum / Math.max(1, expTot) - mean * mean));
+
+        const ctrMean = ctrLumaSum / Math.max(1, ctrTot);
+        const ctrStdDev = Math.sqrt(Math.max(0, ctrLumaSqSum / Math.max(1, ctrTot) - ctrMean * ctrMean));
+        const pctAt = (q) => {
+          const target = Math.floor(ctrTot * q);
+          let acc = 0;
+          for (let i = 0; i < 256; i++) {
+            acc += ctrHist[i];
+            if (acc >= target) return i;
+          }
+          return 255;
+        };
+        const ctrContrastSpan = pctAt(0.95) - pctAt(0.10);
+
+        return {
+          lumaStdDev: Number(stdDev.toFixed(2)),
+          meanLuma: Number(mean.toFixed(2)),
+          safeOccupancy: safeFg / Math.max(1, safeTot),
+          topBand: topFg / Math.max(1, topTot),
+          centerBand: ctrFg / Math.max(1, ctrTot),
+          ctrLumaStdDev: Number(ctrStdDev.toFixed(2)),
+          ctrContrastSpan,
+          lowerBand: lowFg / Math.max(1, lowTot),
+          bloomClip: clipWhite / Math.max(1, expTot),
+          bottomBleed: botFg / Math.max(1, botTot),
+          stage3Delta: d0 ? s3DeltaCnt / Math.max(1, s3DeltaTot) : null
+        };
+      },
+      {
+        compDataUrl: `data:image/png;base64,${compB64}`,
+        baseDataUrl: baseB64 ? `data:image/png;base64,${baseB64}` : null
+      }
+    );
+
+    const reasons = [];
+    if (stats.lumaStdDev < 2.5) reasons.push(`dead/blank frame (std=${stats.lumaStdDev})`);
+    const maxMeanLuma = isOutdoor ? 215 : 135;
+    if (stats.bloomClip > 0.18 || stats.meanLuma > maxMeanLuma) {
+      reasons.push(`bloom blowout (${(stats.bloomClip * 100).toFixed(1)}% white, meanLuma=${stats.meanLuma})`);
+    }
+    if (!isOutdoor && stats.bottomBleed > 0.02) {
+      reasons.push(`bottom Shorts UI bleed (${(stats.bottomBleed * 100).toFixed(1)}%)`);
+    }
+    const minSafe = pair.time <= 2.5 ? 0.018 : 0.022;
+    if (stats.safeOccupancy < minSafe) {
+      reasons.push(`sparse safe-zone (${(stats.safeOccupancy * 100).toFixed(1)}% < ${(minSafe * 100).toFixed(1)}%)`);
+    }
+    if (stats.ctrLumaStdDev < 6.0 || stats.ctrContrastSpan < 24) {
+      reasons.push(`low center-band silhouette contrast (std=${stats.ctrLumaStdDev}, p95-p10=${stats.ctrContrastSpan})`);
+    }
+    const dl = pair.domLayout;
+    if (dl && dl.maxLowerBot !== null) {
+      if (dl.maxLowerBot > 1339) {
+        reasons.push(`lower Stage 3 card spills into y=1336..1420 (bottom=${dl.maxLowerBot}px)`);
+      }
+      if (dl.capTop !== null && dl.capTop > 1050 && dl.capTop - dl.maxLowerBot < 23.5) {
+        reasons.push(`card-vs-caption clearance < 24px (${(dl.capTop - dl.maxLowerBot).toFixed(1)}px)`);
+      }
+    }
+
+    lintResults.push({ ...pair, stats, pass: reasons.length === 0, reasons });
+  }
+
+  // Video-wide aggregate checks across checked frames
+  const avgCenter = lintResults.reduce((a, r) => a + r.stats.centerBand, 0) / Math.max(1, lintResults.length);
+  const avgOuter =
+    lintResults.reduce((a, r) => a + (r.stats.topBand + r.stats.lowerBand) * 0.5, 0) / Math.max(1, lintResults.length);
+  const isFullBleed = (beatSheet.layout_archetype || "") === "full_bleed_3d";
+  const outerThreshold = isFullBleed ? 0.015 : 0.025;
+  const globalFailures = [];
+  if (avgCenter < 0.035) {
+    globalFailures.push(`Average center band occupancy ${(avgCenter * 100).toFixed(1)}% < 3.5%`);
+  }
+  if (avgOuter < outerThreshold) {
+    globalFailures.push(
+      `Average top/lower band occupancy ${(avgOuter * 100).toFixed(1)}% < ${(outerThreshold * 100).toFixed(1)}%`
+    );
+  }
+  const hasOverlayContent =
+    (wordTimings.zone_overlays?.length || 0) > 0 || (wordTimings.hud_badges?.length || 0) > 0;
+  const anyPaired = lintResults.some((r) => r.stats.stage3Delta !== null);
+  if (hasOverlayContent && anyPaired) {
+    const maxDelta = Math.max(...lintResults.map((r) => r.stats.stage3Delta ?? 0));
+    if (maxDelta < 0.002) {
+      globalFailures.push("Stage 3 overlays rendered zero non-caption pixel delta across all checked frames.");
+    }
+  }
+
+  // Temporal inter-frame motion delta checks
+  const deltaGroups = new Map();
+  for (const r of lintResults) {
+    if (r.delta_pair_id) {
+      if (!deltaGroups.has(r.delta_pair_id)) deltaGroups.set(r.delta_pair_id, []);
+      deltaGroups.get(r.delta_pair_id).push(r);
+    }
+  }
+  const motionReports = [];
+  for (const [pairId, grp] of deltaGroups.entries()) {
+    if (grp.length < 2) continue;
+    grp.sort((a, b) => a.time - b.time);
+    const pA = grp[0].basePng || grp[0].compPng;
+    const pB = grp[grp.length - 1].basePng || grp[grp.length - 1].compPng;
+    const delta = await computeImageMotionDelta(page, pA, pB);
+    motionReports.push({ pairId, t0: grp[0].time, t1: grp[grp.length - 1].time, delta });
+    if (delta < 0.0025) {
+      globalFailures.push(
+        `Frozen 3D motion in delta pair '${pairId}' (${grp[0].time.toFixed(2)}s -> ${grp[grp.length - 1].time.toFixed(2)}s): ${(delta * 100).toFixed(2)}% < 0.25%`
+      );
+    }
+  }
+  if (deltaGroups.size === 0 && lintResults.length >= 2) {
+    let maxSeqDelta = 0;
+    for (let i = 1; i < lintResults.length; i++) {
+      const pA = lintResults[i - 1].basePng || lintResults[i - 1].compPng;
+      const pB = lintResults[i].basePng || lintResults[i].compPng;
+      const d = await computeImageMotionDelta(page, pA, pB);
+      if (d > maxSeqDelta) maxSeqDelta = d;
+    }
+    motionReports.push({ pairId: "sequence_max", t0: lintResults[0].time, t1: lintResults[lintResults.length - 1].time, delta: maxSeqDelta });
+    if (maxSeqDelta < 0.004) {
+      globalFailures.push(`Static scene across checked frames (max inter-frame delta ${(maxSeqDelta * 100).toFixed(2)}% < 0.40%)`);
+    }
+  }
+
+  console.log("\nPixel-Occupancy & Contrast Linter:");
+  for (const r of lintResults) {
+    const s = r.stats;
+    const deltaStr = s.stage3Delta !== null ? ` s3=${(s.stage3Delta * 100).toFixed(1)}%` : "";
+    const gapStr =
+      r.domLayout?.maxLowerBot !== null && r.domLayout?.capTop !== null && r.domLayout?.capTop > 1050
+        ? ` gap=${(r.domLayout.capTop - r.domLayout.maxLowerBot).toFixed(0)}px`
+        : "";
+    console.log(
+      `  [${r.pass ? "PASS" : "FAIL"}] ${path.basename(r.compPng)} (t=${r.time.toFixed(2)}s) | safe=${(s.safeOccupancy * 100).toFixed(1)}% ctr=${(s.centerBand * 100).toFixed(1)}% ctrSpan=${s.ctrContrastSpan} bleed=${(s.bottomBleed * 100).toFixed(1)}% bloom=${(s.bloomClip * 100).toFixed(1)}%${deltaStr}${gapStr}${r.reasons.length ? " -> " + r.reasons.join("; ") : ""}`
+    );
+  }
+  for (const mr of motionReports) {
+    console.log(
+      `  [MOTION] ${mr.pairId} (${mr.t0.toFixed(2)}s -> ${mr.t1.toFixed(2)}s): ${(mr.delta * 100).toFixed(2)}% changed pixels`
+    );
+  }
+  if (globalFailures.length > 0) {
+    for (const gf of globalFailures) console.error(`  [FAIL] Global: ${gf}`);
+  }
+  const failedFrames = lintResults.filter((r) => !r.pass);
+  if (failedFrames.length > 0 || globalFailures.length > 0) {
+    throw new Error(
+      `Stage 3 Pixel-Occupancy Linter failed (${failedFrames.length} frame issue(s), ${globalFailures.length} global issue(s)).`
+    );
+  }
+  console.log("Linter result: ALL CHECKS PASSED.");
+}
+
 async function renderWithRemotion(remotionNm, opts, beatSheet, wordTimings) {
   const { bundle } = await import(pathToFileURL(path.join(remotionNm, "@remotion", "bundler", "dist", "index.js")).href);
   const { selectComposition, renderMedia, renderStill } = await import(
     pathToFileURL(path.join(remotionNm, "@remotion", "renderer", "dist", "index.js")).href
   );
 
-  // Serve base video over local HTTP so OffthreadVideo loads cleanly
-  const videoDir = path.dirname(opts.video);
   const videoName = path.basename(opts.video);
   const server = http.createServer((req, res) => {
     const stat = fs.statSync(opts.video);
@@ -135,6 +519,8 @@ async function renderWithRemotion(remotionNm, opts, beatSheet, wordTimings) {
       totalDurationSec: Number(beatSheet.total_duration_sec),
       words: wordTimings.words || [],
       hudBadges: wordTimings.hud_badges || [],
+      zoneOverlays: wordTimings.zone_overlays || [],
+      layoutArchetype: wordTimings.layout_archetype || beatSheet.layout_archetype || "hero_with_deck",
       beats: beatSheet.beats || []
     };
     const comp = await selectComposition({ serveUrl: bundled, id: "WaitWhyShort", inputProps });
@@ -142,7 +528,7 @@ async function renderWithRemotion(remotionNm, opts, beatSheet, wordTimings) {
     if (opts.check) {
       fs.mkdirSync(opts.checksDir, { recursive: true });
       const frames = [
-        Math.round(Math.min(1.2, comp.durationInFrames / opts.fps * 0.15) * opts.fps),
+        Math.round(Math.min(1.2, (comp.durationInFrames / opts.fps) * 0.15) * opts.fps),
         Math.round(comp.durationInFrames * 0.5),
         Math.max(0, comp.durationInFrames - Math.round(1.5 * opts.fps))
       ];
@@ -168,187 +554,10 @@ async function renderWithRemotion(remotionNm, opts, beatSheet, wordTimings) {
   }
 }
 
-function buildOverlayHtml(payload) {
-  return `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<style>
-  html, body {
-    margin: 0; padding: 0;
-    width: 1080px; height: 1920px;
-    background: transparent;
-    overflow: hidden;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif;
-  }
-  #root { position: relative; width: 1080px; height: 1920px; }
-  .progress-track {
-    position: absolute; top: 0; left: 0; width: 1080px; height: 3px;
-    background: rgba(148, 163, 184, 0.2);
-  }
-  .progress-fill {
-    height: 3px; width: 0%;
-    background: #38BDF8;
-    box-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
-  }
-  .hud-badge {
-    position: absolute;
-    padding: 8px 22px; border-radius: 999px;
-    background: rgba(10, 15, 28, 0.86);
-    font-family: Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-    font-size: 21px; font-weight: 700; letter-spacing: 0.06em;
-    white-space: nowrap;
-  }
-  .cap-wrap {
-    position: absolute; top: 1420px; left: 50%; width: 920px;
-    display: flex; flex-direction: column; align-items: center; gap: 10px;
-  }
-  .beat-chip {
-    padding: 4px 16px; border-radius: 999px;
-    background: rgba(15, 23, 42, 0.86);
-    border: 1px solid rgba(56, 189, 248, 0.55);
-    color: #7DD3FC;
-    font-family: Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-    font-size: 18px; font-weight: 700; letter-spacing: 0.08em;
-  }
-  .cap-box {
-    display: flex; flex-wrap: wrap; justify-content: center; align-items: center;
-    gap: 8px 14px; padding: 20px 30px; border-radius: 24px;
-    background: rgba(9, 13, 24, 0.86);
-    border: 1.5px solid rgba(148, 163, 184, 0.24);
-    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
-  }
-  .word {
-    font-size: 48px; font-weight: 800; line-height: 1.2; letter-spacing: -0.01em;
-    display: inline-block;
-  }
-</style>
-</head>
-<body>
-<div id="root">
-  <div class="progress-track"><div class="progress-fill" id="progress"></div></div>
-  <div id="badges"></div>
-  <div class="cap-wrap" id="capWrap" style="display:none">
-    <div class="beat-chip" id="beatChip"></div>
-    <div class="cap-box" id="capBox"></div>
-  </div>
-</div>
-<script>
-const DATA = ${JSON.stringify(payload)};
-
-// Critically damped spring curve matching Remotion damping=200 over durationFrames
-function critDampedSpring(frameOffset, durationFrames = 14) {
-  if (frameOffset <= 0) return 0;
-  if (frameOffset >= durationFrames) return 1;
-  const u = frameOffset / durationFrames;
-  // Critical damping profile x(u) = 1 - (1 + a*u)*e^(-a*u) normalized cleanly to [0,1]
-  const a = 6.5;
-  const raw = 1 - (1 + a * u) * Math.exp(-a * u);
-  const norm = 1 - (1 + a) * Math.exp(-a);
-  return Math.max(0, Math.min(1, raw / norm));
-}
-
-function groupPhrases(words, maxWords = 6) {
-  const out = [];
-  let buf = [];
-  const flush = () => {
-    if (!buf.length) return;
-    out.push({ words: buf, startSec: buf[0].start_sec, endSec: buf[buf.length - 1].end_sec });
-    buf = [];
-  };
-  for (const w of words) {
-    const prev = buf[buf.length - 1];
-    if (prev && prev.beat_id !== w.beat_id) flush();
-    buf.push(w);
-    if (buf.length >= maxWords || /[.!?\\u2014]$/.test(w.word)) flush();
-  }
-  flush();
-  return out;
-}
-
-const PHRASES = groupPhrases(DATA.words || [], 6);
-const FPS = DATA.fps || 60;
-const TOTAL_FRAMES = Math.max(1, Math.ceil(DATA.totalDurationSec * FPS));
-
-window.renderOverlayAtFrame = (frame) => {
-  const t = frame / FPS;
-  const pct = Math.max(0, Math.min(100, (frame / Math.max(1, TOTAL_FRAMES - 1)) * 100));
-  document.getElementById("progress").style.width = pct.toFixed(3) + "%";
-
-  // Badges
-  const badgesEl = document.getElementById("badges");
-  badgesEl.innerHTML = "";
-  for (const b of (DATA.hudBadges || [])) {
-    if (t < b.start_sec || t >= b.end_sec) continue;
-    const enterF = Math.round(b.start_sec * FPS);
-    const exitF = Math.round(b.end_sec * FPS);
-    const spr = critDampedSpring(frame - enterF, 14);
-    const fadeOut = frame >= exitF - 8 ? Math.max(0, (exitF - frame) / 8) : 1;
-    const accent = b.tone === "red" ? "#FF4D5A" : b.tone === "mint" ? "#34D399" : b.tone === "cyan" ? "#38BDF8" : "rgba(148,163,184,0.45)";
-    const div = document.createElement("div");
-    div.className = "hud-badge";
-    div.textContent = b.text;
-    div.style.left = (b.x ?? 540) + "px";
-    div.style.top = (b.y ?? 154) + "px";
-    div.style.border = "1.5px solid " + accent;
-    div.style.color = b.tone === "cyan" ? "#7DD3FC" : "#F8FAFC";
-    div.style.opacity = (spr * fadeOut).toFixed(3);
-    div.style.transform = "translate(-50%, -50%) translateY(" + ((1 - spr) * 10).toFixed(2) + "px) scale(" + (0.95 + 0.05 * spr).toFixed(3) + ")";
-    badgesEl.appendChild(div);
-  }
-
-  // Active phrase
-  let activePhrase = null;
-  for (let i = 0; i < PHRASES.length; i++) {
-    const p = PHRASES[i];
-    const nextStart = i + 1 < PHRASES.length ? PHRASES[i + 1].startSec : DATA.totalDurationSec + 0.5;
-    const tailHold = Math.min(p.endSec + 0.22, nextStart);
-    if (t >= p.startSec - 0.04 && t < tailHold) { activePhrase = p; break; }
-  }
-
-  const capWrap = document.getElementById("capWrap");
-  if (!activePhrase) {
-    capWrap.style.display = "none";
-    return;
-  }
-  capWrap.style.display = "flex";
-  const phraseSpr = critDampedSpring(frame - Math.round(activePhrase.startSec * FPS), 14);
-  capWrap.style.opacity = phraseSpr.toFixed(3);
-  capWrap.style.transform = "translate(-50%, -50%) translateY(" + ((1 - phraseSpr) * 12).toFixed(2) + "px)";
-
-  const activeBeat = (DATA.beats || []).find((b) => t >= b.start_sec && t < b.end_sec) || (DATA.beats || []).slice(-1)[0];
-  const beatChip = document.getElementById("beatChip");
-  if (activeBeat && activeBeat.label) {
-    beatChip.style.display = "block";
-    beatChip.textContent = String(activeBeat.label).toUpperCase();
-  } else {
-    beatChip.style.display = "none";
-  }
-
-  const capBox = document.getElementById("capBox");
-  capBox.innerHTML = "";
-  for (const w of activePhrase.words) {
-    const wSpr = critDampedSpring(frame - Math.round(w.start_sec * FPS), 10);
-    const isActive = t >= w.start_sec && t < w.end_sec;
-    const isSpoken = t >= w.end_sec;
-    const span = document.createElement("span");
-    span.className = "word";
-    span.textContent = w.word;
-    span.style.color = isActive ? "#38BDF8" : isSpoken ? "#F8FAFC" : w.highlight ? "#E0F2FE" : "rgba(248, 250, 252, 0.72)";
-    span.style.transform = "scale(" + (isActive ? 1 + 0.08 * wSpr : 1).toFixed(3) + ")";
-    span.style.textShadow = isActive ? "0 0 18px rgba(56, 189, 248, 0.55)" : "0 2px 8px rgba(0,0,0,0.65)";
-    capBox.appendChild(span);
-  }
-};
-window.renderOverlayAtFrame(0);
-</script>
-</body>
-</html>`;
-}
-
 async function renderWithFallback(opts, beatSheet, wordTimings) {
   const ffmpegBin = resolveBin("ffmpeg");
-  const { chromium } = await loadPlaywright([path.dirname(opts.video), process.cwd(), __dirname]);
+  const searchBase = opts.video ? path.dirname(opts.video) : path.dirname(opts.beats);
+  const { chromium } = await loadPlaywright([searchBase, process.cwd(), __dirname]);
   const totalDurationSec = Number(beatSheet.total_duration_sec);
   const totalFrames = Math.max(1, Math.ceil(totalDurationSec * opts.fps));
 
@@ -358,6 +567,8 @@ async function renderWithFallback(opts, beatSheet, wordTimings) {
     fps: opts.fps,
     words: wordTimings.words || [],
     hudBadges: wordTimings.hud_badges || [],
+    zoneOverlays: wordTimings.zone_overlays || [],
+    layoutArchetype: wordTimings.layout_archetype || beatSheet.layout_archetype || "hero_with_deck",
     beats: beatSheet.beats || []
   });
 
@@ -365,29 +576,104 @@ async function renderWithFallback(opts, beatSheet, wordTimings) {
   try {
     const context = await browser.newContext({ viewport: { width: 1080, height: 1920 }, deviceScaleFactor: 1 });
     const page = await context.newPage();
-    await page.setContent(html, { waitUntil: "load" });
+    page.on("pageerror", (err) => console.error("[Stage3 PageError]", err));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") console.error("[Stage3 BrowserError]", msg.text());
+    });
+
+    const extraMounts = { "/__skill_resources__/": RESOURCES_DIR };
+    await page.route("http://waitwhy.local/**", async (route) => {
+      const url = new URL(route.request().url());
+      const cleanPath = decodeURIComponent(url.pathname);
+      if (cleanPath === "/overlay.html") {
+        await route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: html });
+        return;
+      }
+      const fp = resolveMountedAsset(RESOURCES_DIR, cleanPath, extraMounts);
+      if (!fp) {
+        await route.fulfill({ status: 404, body: "Not found" });
+        return;
+      }
+      const ext = path.extname(fp).toLowerCase();
+      await route.fulfill({
+        status: 200,
+        contentType: MIME_TYPES[ext] || "application/octet-stream",
+        body: fs.readFileSync(fp)
+      });
+    });
+
+    await page.goto("http://waitwhy.local/overlay.html", { waitUntil: "load" });
+    await page.waitForFunction(() => window.STAGE3_READY === true, { timeout: 15000 });
 
     if (opts.check) {
       fs.mkdirSync(opts.checksDir, { recursive: true });
-      const checkTimes = [
-        Math.min(1.2, totalDurationSec * 0.15),
-        totalDurationSec * 0.5,
-        Math.max(0, totalDurationSec - 1.5)
-      ];
-      for (let i = 0; i < checkTimes.length; i++) {
-        const frame = Math.min(totalFrames - 1, Math.round(checkTimes[i] * opts.fps));
-        await page.evaluate((f) => window.renderOverlayAtFrame(f), frame);
-        const overlayPng = path.join(opts.checksDir, `_overlay_${i}.png`);
-        const outPng = path.join(opts.checksDir, `stage3_check_${i}.png`);
-        await page.screenshot({ path: overlayPng, type: "png", omitBackground: true });
-        execFileSync(ffmpegBin, [
-          "-y", "-hide_banner", "-loglevel", "error",
-          "-ss", checkTimes[i].toFixed(3), "-i", opts.video, "-i", overlayPng,
-          "-filter_complex", "[0:v][1:v]overlay=0:0[v]", "-map", "[v]",
-          "-frames:v", "1", "-update", "1", outPng
-        ]);
-        fs.unlinkSync(overlayPng);
-        console.log(`  t=${checkTimes[i].toFixed(2)}s -> ${path.basename(outPng)}`);
+      const lintPairs = [];
+
+      if (opts.checksIn) {
+        const plan = loadCheckPlanFromDir(opts.checksIn, beatSheet);
+        if (plan.length === 0) throw new Error(`No PNG check frames found in ${opts.checksIn}`);
+        for (const item of plan) {
+          const frame = Math.min(totalFrames - 1, Math.max(0, Math.round(item.time * opts.fps)));
+          await page.evaluate((f) => window.renderOverlayAtFrame(f), frame);
+          const domLayout = await measureStage3DomClearance(page);
+          const overlayPng = path.join(opts.checksDir, `_overlay_${item.index}.png`);
+          const outPng = path.join(opts.checksDir, `stage3_${item.tag}.png`);
+          await page.screenshot({ path: overlayPng, type: "png", omitBackground: true });
+          execFileSync(ffmpegBin, [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-i", item.basePng, "-i", overlayPng,
+            "-filter_complex", "[0:v][1:v]overlay=0:0[v]", "-map", "[v]",
+            "-frames:v", "1", "-update", "1", outPng
+          ]);
+          fs.unlinkSync(overlayPng);
+          console.log(`  t=${item.time.toFixed(2)}s -> ${path.basename(outPng)}`);
+          lintPairs.push({
+            time: item.time,
+            compPng: outPng,
+            basePng: item.basePng,
+            kind: item.kind || "sample",
+            delta_pair_id: item.delta_pair_id || null,
+            domLayout
+          });
+        }
+      } else {
+        const checkTimes = [
+          Math.min(1.2, totalDurationSec * 0.15),
+          totalDurationSec * 0.5,
+          Math.max(0, totalDurationSec - 1.5)
+        ];
+        for (let i = 0; i < checkTimes.length; i++) {
+          const frame = Math.min(totalFrames - 1, Math.round(checkTimes[i] * opts.fps));
+          await page.evaluate((f) => window.renderOverlayAtFrame(f), frame);
+          const domLayout = await measureStage3DomClearance(page);
+          const overlayPng = path.join(opts.checksDir, `_overlay_${i}.png`);
+          const basePng = path.join(opts.checksDir, `_base_${i}.png`);
+          const outPng = path.join(opts.checksDir, `stage3_check_${i}.png`);
+          await page.screenshot({ path: overlayPng, type: "png", omitBackground: true });
+          execFileSync(ffmpegBin, [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-ss", checkTimes[i].toFixed(3), "-i", opts.video,
+            "-frames:v", "1", "-update", "1", basePng
+          ]);
+          execFileSync(ffmpegBin, [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-i", basePng, "-i", overlayPng,
+            "-filter_complex", "[0:v][1:v]overlay=0:0[v]", "-map", "[v]",
+            "-frames:v", "1", "-update", "1", outPng
+          ]);
+          fs.unlinkSync(overlayPng);
+          console.log(`  t=${checkTimes[i].toFixed(2)}s -> ${path.basename(outPng)}`);
+          lintPairs.push({ time: checkTimes[i], compPng: outPng, basePng, domLayout });
+        }
+      }
+
+      if (!opts.noLint) {
+        await runPixelOccupancyLinter(page, lintPairs, beatSheet, wordTimings);
+      }
+      for (const p of lintPairs) {
+        if (p.basePng && path.basename(p.basePng).startsWith("_base_") && fs.existsSync(p.basePng)) {
+          fs.unlinkSync(p.basePng);
+        }
       }
       return;
     }
@@ -437,22 +723,21 @@ async function main() {
   const beatSheet = JSON.parse(fs.readFileSync(opts.beats, "utf-8"));
   const wordTimings = JSON.parse(fs.readFileSync(opts.words, "utf-8"));
 
-  const remotionNm = opts.forceFallback
-    ? null
-    : findRemotionNodeModules([
-        REMOTION_TEMPLATE_DIR,
-        path.dirname(opts.video),
-        process.cwd(),
-        path.resolve(__dirname, "..", "..", "..", "..")
-      ]);
+  const useRemotion =
+    !opts.forceFallback &&
+    !(opts.check && opts.checksIn) &&
+    findRemotionNodeModules([
+      REMOTION_TEMPLATE_DIR,
+      opts.video ? path.dirname(opts.video) : path.dirname(opts.beats),
+      process.cwd(),
+      path.resolve(__dirname, "..", "..", "..", "..")
+    ]);
 
-  if (remotionNm) {
-    console.log(`Using Remotion renderer from ${remotionNm}`);
-    await renderWithRemotion(remotionNm, opts, beatSheet, wordTimings);
+  if (useRemotion) {
+    console.log(`Using Remotion renderer from ${useRemotion}`);
+    await renderWithRemotion(useRemotion, opts, beatSheet, wordTimings);
   } else {
-    console.log(
-      `Remotion not installed in ${REMOTION_TEMPLATE_DIR}; using deterministic Playwright spring-math overlay compositor (run 'npm install' in resources/remotion to use native @remotion/renderer).`
-    );
+    console.log("Using deterministic single-source Stage 3 Playwright + FFmpeg compositor.");
     await renderWithFallback(opts, beatSheet, wordTimings);
   }
 }

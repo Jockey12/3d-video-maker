@@ -2,7 +2,7 @@
 /**
  * fetch_cc0_asset.mjs — Search, download, and cache 100% CC0 Public Domain PBR textures,
  * HDRIs, and GLTF/GLB 3D models from Poly Haven and ambientCG with atomic file locking
- * so parallel /video-swarm workers safely share `.agents/skills/wait-why-video/assets/cc0_cache/`.
+ * so parallel /video-swarm workers safely share `.agents/skills/3d-explainer-video/assets/cc0_cache/`.
  *
  * Usage:
  *   node fetch_cc0_asset.mjs search --type texture|model|hdri|all --q "cobblestone" [--source polyhaven|ambientcg|all] [--limit 10] [--json]

@@ -4,9 +4,35 @@ Strict contracts shared across Stages 1–4. Validate JSON artifacts against the
 
 ---
 
+## Pre-Stage 1: `creative_history.json` (Cross-Run Divergence Ledger)
+
+Stored at `./creative_history.json` (or `./swarm-state/creative_history.json` in batch mode). Read before brainstorming and append after Stage 1 so consecutive runs never recycle the same topics, hooks, storytelling structures, lighting moods, palettes, or sound textures:
+
+```json
+{
+  "version": 1,
+  "videos": [
+    {
+      "slug": "truss-triangle-rigidity",
+      "title": "Why Every Bridge Uses Triangles",
+      "domain": "civil-engineering",
+      "story_archetype": "side_by_side_showdown",
+      "hook_style": "live_physical_failure",
+      "lighting_mode": "outdoor_daylight",
+      "color_story": { "primary": "#2563EB", "conflict": "#F97316", "resolve": "#10B981" },
+      "signature_3d_motion": "structural_load_deflection",
+      "sfx_palette": "steel_tension_creak_and_snap",
+      "created_at": "2026-11-30T19:00:00Z"
+    }
+  ]
+}
+```
+
+---
+
 ## Stage 1: `beat_sheet.json`
 
-### Required Structure
+### Required & Creative-Direction Structure
 
 ```json
 {
@@ -15,6 +41,27 @@ Strict contracts shared across Stages 1–4. Validate JSON artifacts against the
   "required": ["topic", "total_duration_sec", "beats"],
   "properties": {
     "topic": { "type": "string", "minLength": 1 },
+    "domain": {
+      "type": "string",
+      "description": "Broad subject domain (e.g., everyday-engineering, optics, acoustics, biomechanics, civil-architecture, algorithms, earth-science, materials, probability)."
+    },
+    "story_archetype": {
+      "type": "string",
+      "enum": [
+        "broken_intuition",
+        "live_stress_test",
+        "scale_dive",
+        "side_by_side_showdown",
+        "everyday_xray",
+        "historical_blunder",
+        "visual_proof"
+      ],
+      "description": "Rotate across runs so consecutive Shorts never repeat the same narrative formula."
+    },
+    "hook_style": {
+      "type": "string",
+      "description": "Specific opening hook strategy (e.g., visual_paradox, live_failure, impossible_number, split_second_contrast, falsifiable_claim — never cliché 'Did you know' openings)."
+    },
     "real_world_example": {
       "type": "string",
       "description": "Concrete everyday/real-world scenario grounding the educational concept (e.g., pedestrians walking across a steel Warren truss bridge over a canyon river)."
@@ -24,6 +71,28 @@ Strict contracts shared across Stages 1–4. Validate JSON artifacts against the
       "enum": ["outdoor_daylight", "outdoor_golden_hour", "outdoor_overcast", "studio_dark"],
       "default": "outdoor_daylight",
       "description": "Default to outdoor realistic lighting for real-world physical, engineering, architectural, and everyday topics; use studio_dark only for microscopic/subatomic/pure-software scenes."
+    },
+    "color_story": {
+      "type": "object",
+      "description": "Subject-matched accent palette unique to this Short (avoid defaulting every video to identical cyan/red).",
+      "properties": {
+        "name": { "type": "string" },
+        "primary": { "type": "string" },
+        "conflict": { "type": "string" },
+        "resolve": { "type": "string" }
+      }
+    },
+    "sfx_palette": {
+      "type": "string",
+      "description": "Subject-matched procedural soundscape (e.g., steel_tension_creak, acoustic_phase_chimes, coastal_wind_and_buoy, tactile_glass_marimba)."
+    },
+    "rng_seed": {
+      "type": "integer",
+      "description": "Unique non-repeating integer seed generated for this video's procedural scatter/noise (never reuse hardcoded 42 or 1337)."
+    },
+    "loop_ending": {
+      "type": "string",
+      "description": "How the final beat resolves or visually/verbally loops back into Beat 0."
     },
     "engine": {
       "type": "string",
@@ -76,7 +145,7 @@ Strict contracts shared across Stages 1–4. Validate JSON artifacts against the
           "end_sec": { "type": "number", "exclusiveMinimum": 0 },
           "narration": {
             "type": "string",
-            "description": "Clean spoken text (8-14 words per sentence, no <> tags) used for word-level captions; beat 0 hook lands inside first 2.5s."
+            "description": "Clean spoken text (6-13 words per sentence, no <> tags) used for word-level captions; beat 0 hook lands inside first 2.5s."
           },
           "tts_narration": {
             "type": "string",
@@ -183,84 +252,9 @@ Strict contracts shared across Stages 1–4. Validate JSON artifacts against the
 1. `beats[0].start_sec === 0`.
 2. For every `i > 0`: `beats[i].start_sec === beats[i - 1].end_sec` (exact continuity).
 3. `beats[beats.length - 1].end_sec === total_duration_sec`.
-4. Hook constraint: `beats[0]` delivers the counterintuitive hook within `0.0–2.5s` (either `beats[0].end_sec <= 2.5`, or the opening sentence of `beats[0].narration` finishes within `2.5s` with an immediate `state_changes` hit inside `0.0–2.5s`).
-5. Sentence pacing: keep narration sentences `8–14` words at `~155 WPM` (~`2.58 words/sec`), totaling `~90–116` words across `35–45s`.
+4. Hook constraint: `beats[0]` delivers the opening visual + spoken hook within `0.0–2.5s` (either `beats[0].end_sec <= 2.5`, or the opening sentence of `beats[0].narration` finishes within `2.5s` with an immediate `state_changes` hit inside `0.0–2.5s`).
+5. Sentence pacing: keep narration sentences `6–13` words at `~155 WPM` (~`2.58 words/sec`), totaling `~90–116` words across `35–45s`.
 6. State-change cadence: consecutive timestamps across all `scene_action.state_changes[].at_sec` must differ by `2.0–4.0s` (never static for `> 4s`).
-
-### Example `beat_sheet.json` Snippet
-
-```json
-{
-  "topic": "tcp-vs-udp-packets",
-  "total_duration_sec": 38.0,
-  "wpm_target": 155,
-  "beats": [
-    {
-      "id": 0,
-      "label": "Hook",
-      "start_sec": 0.0,
-      "end_sec": 2.4,
-      "narration": "Every online video call throws away your data on purpose.",
-      "on_screen_text": {
-        "caption": "Every online video call throws away your data on purpose.",
-        "hud_badges": ["MODE: UDP", "PACKET LOSS: INTENTIONAL"]
-      },
-      "camera": {
-        "shot": "Hero macro push-in",
-        "position": [0, 0.4, 12.5],
-        "target": [0, 0.2, 0],
-        "fov": 42,
-        "motion": "Smooth push-in from z=12.5 to z=10.8"
-      },
-      "scene_action": {
-        "summary": "Glowing cyan packets stream across dark node grid; dropped packet shatters cleanly.",
-        "state_changes": [
-          {
-            "at_sec": 0.0,
-            "action": "Ignite GN_NodeGrid lattice and launch steady cyan packet stream",
-            "target": "node_grid"
-          },
-          {
-            "at_sec": 1.8,
-            "action": "Red spike intercepts packet #4; packet dissolves instead of retrying",
-            "target": "packet_04"
-          }
-        ]
-      },
-      "sfx_cue": {
-        "cue": "sub_whoosh_drop",
-        "at_sec": 0.0,
-        "gain_db": -14
-      },
-      "layout_archetype": "hero_with_deck",
-      "zone_overlays": [
-        {
-          "id": "ov_udp_header",
-          "zone": "top_zone",
-          "type": "thesis_header",
-          "enter_u": 0.0,
-          "tone": "cyan",
-          "props": { "kicker": "TRANSPORT PROTOCOL", "title": "WHY VIDEO CALLS DROP DATA" }
-        },
-        {
-          "id": "ov_udp_curve",
-          "zone": "lower_deck",
-          "type": "bar_compare",
-          "trigger_word": "purpose",
-          "tone": "cyan",
-          "props": {
-            "title": "LATENCY VS RETRANSMIT",
-            "items": [
-              { "label": "TCP Retry", "value": 180, "max": 200, "display": "180 ms", "tone": "red" },
-              { "label": "UDP Drop", "value": 18, "max": 200, "display": "18 ms", "tone": "mint" }
-            ]
-          }
-        }
-      ]
-    }
-  ]
-}
-```
 
 ---
 
@@ -270,12 +264,12 @@ Strict contracts shared across Stages 1–4. Validate JSON artifacts against the
 `capture_threejs.mjs` expects the page to expose:
 
 ```ts
-interface WaitWhyThreeApp {
-  READY: boolean;                  // true after assets & initial frame render
-  TOTAL_DURATION: number;          // seconds, matches beat_sheet.json total_duration_sec
-  renderAtTime(t: number): void;   // pure deterministic render for t in [0, TOTAL_DURATION]
+interface ThreeExplainerApp {
+  READY: boolean;                   // true after assets & initial frame render
+  TOTAL_DURATION: number;           // seconds, matches beat_sheet.json total_duration_sec
+  renderAtTime(t: number): void;    // pure frame-accurate seekable render for t in [0, TOTAL_DURATION]
   renderSfxWav?(): Promise<string>; // optional OfflineAudioContext 48kHz stereo WAV (base64) synced to BEATS
-  BEATS?: Array<{                  // optional, used by --check to sample keyframe midpoints
+  BEATS?: Array<{                   // optional, used by --check to sample keyframe midpoints
     label?: string;
     start_sec: number;
     end_sec: number;
@@ -287,7 +281,7 @@ interface WaitWhyThreeApp {
 - Reads `beat_sheet.json` path (via CLI `-- --beat-sheet beat_sheet.json` or relative path).
 - Configures `scene.render.resolution_x = 1080`, `resolution_y = 1920`, `fps = 60`.
 - Reuses node groups named exactly `GN_NodeGrid`, `GN_PacketStream`, and `GN_GlowWire` (appending from a library `.blend` or constructing them cleanly if absent).
-- Drives animations via `frame / 60.0` drivers or deterministic keyframes derived from `beat_sheet.json`.
+- Drives animations via `frame / 60.0` drivers or frame-accurate keyframes derived from `beat_sheet.json`.
 - Saves `bpy.ops.wm.save_as_mainfile(filepath=bpy.path.abspath("//scene_built.blend"))`.
 
 ### Optional Manim `ThreeDScene` Contract (`scene.py`, Preflight-Gated)
@@ -322,25 +316,12 @@ Generated automatically by `scripts/sync_voiceover.mjs` in **both** `--init-only
   "layout_archetype": "hero_with_deck",
   "words": [
     { "word": "Every", "start_sec": 0.04, "end_sec": 0.28, "beat_id": 0 },
-    { "word": "online", "start_sec": 0.28, "end_sec": 0.58, "beat_id": 0 },
-    { "word": "video", "start_sec": 0.58, "end_sec": 0.88, "beat_id": 0 },
-    { "word": "call", "start_sec": 0.88, "end_sec": 1.12, "beat_id": 0 },
-    { "word": "throws", "start_sec": 1.12, "end_sec": 1.42, "beat_id": 0, "highlight": true }
+    { "word": "online", "start_sec": 0.28, "end_sec": 0.58, "beat_id": 0 }
   ],
-  "hud_badges": [
-    {
-      "id": "badge_udp",
-      "text": "PROTOCOL • UDP STREAM",
-      "start_sec": 0.0,
-      "end_sec": 2.4,
-      "x": 540,
-      "y": 96,
-      "tone": "cyan"
-    }
-  ],
+  "hud_badges": [],
   "zone_overlays": [
     {
-      "id": "ov_udp_curve",
+      "id": "ov_example",
       "beat_id": 0,
       "layout_archetype": "hero_with_deck",
       "zone": "lower_deck",
@@ -348,7 +329,7 @@ Generated automatically by `scripts/sync_voiceover.mjs` in **both** `--init-only
       "tone": "cyan",
       "start_sec": 1.42,
       "end_sec": 2.35,
-      "props": { "title": "LATENCY VS RETRANSMIT", "items": [] }
+      "props": { "title": "COMPARISON", "items": [] }
     }
   ]
 }
@@ -356,9 +337,9 @@ Generated automatically by `scripts/sync_voiceover.mjs` in **both** `--init-only
 
 ### Stage 3 Defaults
 - Caption anchor: `y = 1420` (`px`) default (`y = 960` when `caption_slot: "split_seam"`), horizontally centered (`x = 540`), 3–5 words per phrase.
-- Active word color: `#38BDF8`; spoken words: `#F8FAFC`.
+- Active word color: derived from the video's `color_story.primary` (default `#38BDF8`); spoken words: `#F8FAFC`.
 - Spring config: critically damped `{ damping: 200 }` at `fps = 60`.
-- Top progress bar: `4px` height at `y = 0`, fill `#38BDF8` → `#7DD3FC`.
+- Top progress bar: `4px` height at `y = 0`.
 
 ---
 

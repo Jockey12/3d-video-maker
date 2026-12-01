@@ -9,6 +9,9 @@ Follow this 4-stage pipeline in order whenever creating or updating a Short. Rea
 
 > **Core Creative Principle — Non-Deterministic Ideation, Frame-Accurate Rendering:**
 > Every video you create must feel **genuinely original**—fresh topic or angle, fresh storytelling structure, fresh real-world setting, bespoke lighting & color story, fresh camera grammar, and topic-matched sound design. Never recycle templates, hooks, palettes, beat rhythms, or scene layouts from previous videos. Only the **frame renderer** (`renderAtTime(t)`) is seekable/frame-accurate (`t = frame / 60`) so Playwright + FFmpeg can capture crisp, jitter-free `60fps` frames.
+>
+> **Core Accuracy Principle — Never Get Facts Wrong (Always Double-Check):**
+> Educational credibility is non-negotiable. Never guess, fabricate, or rely on unverified memory for scientific mechanisms, historical dates/events, statistics, units, equations, or real-world benchmarks. Always double-check every claim, number, formula, and 3D physical depiction before finalizing Stage 1 and again before rendering.
 
 ## Token-Efficient Architecture: 1 Main Agent + 1 Disposable Visual Critic Subagent
 
@@ -78,6 +81,12 @@ When the user starts from a topic idea (or asks for a fresh video) and supplies 
 ---
 
 ## Stage 1: High-Retention Script, Creative Direction & 3D Beat Sheet
+
+### Factual Accuracy & Double-Check Gate (Mandatory Before Locking Script or Rendering)
+- **Verify Every Claim First:** Before finalizing `beat_sheet.json` and `script.txt`, explicitly double-check every scientific/engineering mechanism, cause-and-effect explanation, number, unit conversion, real-world comparison, equation, and historical fact against authoritative sources (and run a quick calculation/script check for math, physics, or ratios).
+- **Zero Popular Myths or Sloppy Shortcuts:** Never repeat debunked textbook myths, urban legends, or "sounds cool" hand-wavy explanations. Simplifications for a 40-second Short must remain scientifically accurate and never contradict the real underlying mechanism.
+- **3D & Overlay Consistency Check:** Double-check that every 3D motion, force vector, direction of rotation/flow, scale ratio, chart curve, label, and equation in Stages 2 and 3 matches the verified facts—not just the spoken narration.
+- **Second-Pass Audit Before Render:** Re-verify every stat, formula, on-screen label, and spoken claim in `script.txt`, `beat_sheet.json`, and Stage 3 overlays before running `--check` or final renders. If a specific figure or claim cannot be verified, replace or omit it rather than guessing.
 
 ### Scriptwriting & Educational Craft
 - **35–45s (~90–116 words at ~155 WPM)** with crisp, conversational spoken rhythm (6–13 words per sentence, natural contractions, varied short-short-long cadence—write for the ear, never like a Wikipedia paragraph).
